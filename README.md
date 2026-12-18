@@ -103,6 +103,16 @@ units to technology and lead party. `gbdash export` writes `web/bm/summary.json`
 (`web/bm/stack/YYYY-MM-DD.json`, last 30 days). History starts at the datasets' `start` (2026-09-01); load it with the
 backfill workflow (datasets `bm_stack bm_volumes bm_cashflows`, about an hour because the stack needs one request per period).
 
+**Price setters.** `web/bm/price_setters.json` holds one row per settlement period since the start of the data:
+`[half-hours since epoch, category index (-1 = none), side (1 offer / -1 bid), system price]`. The category is the
+technology of the accepted action(s) carrying the PAR volume (the last MWh left after tagging, which sets the price); if that
+MWh is split, the technology with most of it wins. The file is updated incrementally (last 2 days recomputed each run);
+bump `SETTER_VERSION` in `export_bm.py` after changing the technology mapping to rebuild it from scratch.
+
+**Batteries** have no fuel type in Elexon's reference data. `tech_of` picks them out by unit name ("battery", "BESS",
+"storage"), lead party, and unit codes of the form `T_xxxxB-n` / `E_xxxxB-n`. It is a best-effort heuristic, so some batteries
+may still show as Other.
+
 ## Website (`site/`)
 
 A static page (`site/index.html` with ECharts) that reads `web/overview.json` from the bucket.

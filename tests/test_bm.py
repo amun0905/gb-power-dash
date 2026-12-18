@@ -97,8 +97,14 @@ def test_replace_groups_drops_rows_that_disappeared(tmp_path):
 
 def test_tech_mapping():
     assert tech_of("CCGT", "T") == "Gas" and tech_of("WIND", "E") == "Wind" and tech_of("INTFR", "I") == "Interconnector"
-    assert tech_of(None, "V", "V__JHABI009") == "Other (incl. batteries)"
-    assert tech_of(None, "T", "T_UNKNOWN-1") == "Unmapped"
+    assert tech_of(None, "V", "V__JHABI009") == "Other"
+    assert tech_of(None, "T", "T_UNKNOWN-1") == "Other"
+    # batteries: by unit code, by name, by lead party; a real fuel type always wins
+    assert tech_of("OTHER", "T", "T_PINFB-1") == "Battery" and tech_of(None, "T", "T_KEMB-1") == "Battery"
+    assert tech_of(None, "E", "E_ARNKB-2", "Hutton Battery Storage") == "Battery"
+    assert tech_of(None, "V", "V__HBRIN003", "V__HBRIN003", "BESS Holdco 2 Limited") == "Battery"
+    assert tech_of("CCGT", "E", "E_BRGG-1", "Glanford Brigg", "CBS ENERGY STORAGE ASSETS LTD") == "Gas"
+    assert tech_of("OTHER", "T", "T_CLVHS-1", "Cleve Hill Solar 1") == "Other"
 
 
 def _store_with_day(tmp_path):
@@ -151,3 +157,41 @@ def test_write_bm_summary_and_files(tmp_path):
     with store.fs.open(f"{store.root}/web/bm/stack/2026-12-17.json") as f:
         assert json.loads(f.read())["periods"][0]["sp"] == 36
     json.dumps(out, allow_nan=False)
+
+
+def test_price_setters_par_owner_and_none(tmp_path):
+    from gbdash.export_bm import SETTER_CATS, price_setters, tech_map
+    store, units = _store_with_day(tmp_path)
+    t37 = (pd.Timestamp(T36) + pd.Timedelta(minutes=30)).isoformat()
+    store.upsert(REG["system_prices"], normalise(pd.DataFrame([{"startTime": t37, "settlementDate": "2026-12-17",
+        "settlementPeriod": 37, "systemSellPrice": 90.0, "systemBuyPrice": 90.0, "netImbalanceVolume": -40.0}]), REG["system_prices"]))
+    ps = price_setters(store.read(REG["bm_stack"]), store.read(REG["system_prices"]), tech_map(units))
+    assert list(ps.tech) == [NON_BM, "None"]                    # SP36 set by a DISBSAD action; SP37 has no stack rows
+    assert list(ps.side) == ["offer", "bid"] and list(ps.price) == [178.13, 90.0]
+
+    # PAR MWh split between two actions: credit the technology with the larger share
+    stack = store.read(REG["bm_stack"]).copy()
+    stack["parAdjustedVolume"] = None
+    i_seab = stack.index[stack.id == "T_SEAB-1"][0]
+    i_31 = stack.index[stack.id == "31"][0]
+    stack.loc[i_seab, "parAdjustedVolume"], stack.loc[i_31, "parAdjustedVolume"] = 0.7, 0.3
+    ps = price_setters(stack, store.read(REG["system_prices"]).iloc[:1], tech_map(units))
+    assert ps.tech.iloc[0] == "Gas" and round(ps.share.iloc[0], 2) == 0.7
+    assert SETTER_CATS[-1] == NON_BM
+
+
+def test_price_setters_file_is_incremental(tmp_path):
+    store, _ = _store_with_day(tmp_path)
+    out = write_bm(store, REG, now=datetime(2026, 12, 18, 12, tzinfo=UTC))
+    with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
+        ps = json.loads(f.read())
+    hh = int(pd.Timestamp(T36).timestamp() // 1800)
+    assert ps["rows"] == [[hh, ps["cats"].index(NON_BM), 1, 178.13]]
+    assert out["price_setter_counts"][NON_BM][out["dates"].index("2026-12-17")] == 1
+    # a sentinel row from before the rewrite window survives the next run; the recent window is recomputed
+    ps["rows"] = [[hh - 48 * 10, 0, 1, 50.0]] + ps["rows"]
+    store.write_json(f"{store.root}/web/bm/price_setters.json", ps, compact=True)
+    write_bm(store, REG, now=datetime(2026, 12, 18, 12, tzinfo=UTC))
+    with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
+        rows = json.loads(f.read())["rows"]
+    assert rows[0] == [hh - 480, 0, 1, 50.0] and rows[1][0] == hh and len(rows) == 2

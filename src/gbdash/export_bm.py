@@ -4,11 +4,15 @@ web/bm/summary.json          daily accepted volumes and cashflows by technology 
                              top units and parties for 7 and 30 days, list of available stack days
 web/bm/stack/YYYY-MM-DD.json the imbalance price stack for each settlement period of one day
                              (only the last STACK_DAYS days are kept)
+web/bm/price_setters.json    for every settlement period since the start of the data: which technology's action
+                             set the imbalance price (the PAR volume), on which side, and at what price
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
+import re
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -26,35 +30,46 @@ STACK_DAYS = 30
 REWRITE_RECENT_DAYS = 2  # stack files for the most recent days are rewritten on every run
 
 # Order = stacking/legend order; checked with the dataviz palette validator (adjacent pairs, light and dark).
-TECHS = ["Gas", "Wind", "Pumped storage", "Other (incl. batteries)", "Interconnector", "Biomass", "Unmapped", "Hydro"]
+TECHS = ["Gas", "Wind", "Pumped storage", "Other", "Interconnector", "Biomass", "Battery", "Hydro"]
 FUEL_TO_TECH = {
     "CCGT": "Gas", "OCGT": "Gas", "WIND": "Wind", "PS": "Pumped storage", "NPSHYD": "Hydro",
-    "BIOMASS": "Biomass", "NUCLEAR": "Other (incl. batteries)", "COAL": "Other (incl. batteries)",
-    "OIL": "Other (incl. batteries)", "OTHER": "Other (incl. batteries)",
+    "BIOMASS": "Biomass", "NUCLEAR": "Other", "COAL": "Other", "OIL": "Other",
 }
 NON_BM = "Non-BM (DISBSAD)"
+NO_SETTER = "None"
+
+# Elexon has no battery fuel type: batteries are fuel OTHER or blank. Pick them out by name, lead party and
+# the usual unit naming (T_/E_ + site code ending in B, e.g. T_PINFB-1 Pillswood, E_BURWB-1 Burwell).
+BATTERY_NAME = re.compile(r"batter|\bBESS\b|energy stor|storage", re.I)
+BATTERY_PARTY = re.compile(r"batter|\bBESS\b", re.I)
+BATTERY_ID = re.compile(r"^[TE]_[A-Z0-9]{2,7}B-?\d+$|^V__[A-Z]ZENO\d+$")
 
 # stack flag bits
 F_SO, F_CADL, F_STOR, F_REPRICED, F_PAR, F_TAGGED = 1, 2, 4, 8, 16, 32
 
 
-def tech_of(fuel, unit_type, unit_id: str = "") -> str:
-    if isinstance(fuel, str) and fuel:
-        if fuel.startswith("INT"):
-            return "Interconnector"
-        return FUEL_TO_TECH.get(fuel, "Other (incl. batteries)")
-    if unit_type == "I" or str(unit_id).startswith("I_"):
+def tech_of(fuel, unit_type, unit_id: str = "", name: str = "", party: str = "") -> str:
+    fuel = fuel if isinstance(fuel, str) and fuel else None
+    unit_id = str(unit_id or "")
+    if fuel and fuel.startswith("INT"):
         return "Interconnector"
-    if unit_type in ("V", "S") or str(unit_id).startswith(("V__", "2__")):
-        # virtual lead party (often batteries / demand response) and supplier units
-        return "Other (incl. batteries)"
-    return "Unmapped"
+    if fuel in FUEL_TO_TECH:
+        return FUEL_TO_TECH[fuel]
+    if (BATTERY_ID.match(unit_id) or BATTERY_NAME.search(str(name or ""))
+            or BATTERY_PARTY.search(str(party or ""))):
+        return "Battery"
+    if unit_type == "I" or unit_id.startswith("I_"):
+        return "Interconnector"
+    # fuel OTHER, virtual lead party and supplier units, units without a fuel type
+    return "Other"
 
 
 def tech_map(units: pd.DataFrame) -> dict[str, str]:
     if units.empty:
         return {}
-    return {r.elexonBmUnit: tech_of(r.fuelType, r.bmUnitType, r.elexonBmUnit) for r in units.itertuples()}
+    get = lambda r, c: getattr(r, c, None)
+    return {r.elexonBmUnit: tech_of(r.fuelType, r.bmUnitType, r.elexonBmUnit, get(r, "bmUnitName"), get(r, "leadPartyName"))
+            for r in units.itertuples()}
 
 
 def _num(v, nd=1):
@@ -167,11 +182,110 @@ def stack_day(stack: pd.DataFrame, prices: pd.DataFrame, tmap: dict, day: str) -
     return {"date": day, "periods": periods}
 
 
+# ---------------------------------------------------------------- price setters
+
+SETTER_VERSION = 1           # bump when the technology mapping or method changes: forces a full recompute
+SETTER_CATS = TECHS + [NON_BM]
+
+
+def price_setters(stack: pd.DataFrame, prices: pd.DataFrame, tmap: dict) -> pd.DataFrame:
+    """One row per settlement period: the technology whose accepted action(s) carry the PAR volume, i.e. the
+    final, most expensive MWh left after tagging, which sets the imbalance price. If the PAR MWh is split
+    across several actions the technology with most of it is credited. Periods in the price data without a
+    PAR action (all actions tagged out, or no actions) get NO_SETTER: the price then comes from the default rule."""
+    cols = ["startTime", "tech", "side", "share", "price"]
+    out = pd.DataFrame(columns=cols)
+    if not stack.empty:
+        par = stack[stack.parAdjustedVolume.notna() & (stack.parAdjustedVolume != 0)]
+        if not par.empty:
+            ids = par.id.astype(str)
+            tech = ids.map(tmap).fillna(ids.map(lambda u: tech_of(None, None, u)))
+            tech = tech.where(par.acceptanceId.notna(), NON_BM)
+            par = par.assign(tech=tech, w=par.parAdjustedVolume.abs())
+            by = par.groupby(["startTime", "tech"]).w.sum().reset_index()
+            tot = by.groupby("startTime").w.transform("sum")
+            by = by.assign(share=by.w / tot).sort_values(["startTime", "w"], ascending=[True, False])
+            best = by.drop_duplicates("startTime")
+            side = par.groupby("startTime").side.agg(lambda x: x.mode().iloc[0])
+            out = best.assign(side=best.startTime.map(side))[["startTime", "tech", "side", "share"]]
+    if not prices.empty:
+        p = prices[["startTime", "systemSellPrice", "netImbalanceVolume"]].drop_duplicates("startTime")
+        out = p.merge(out, on="startTime", how="left")
+        out["tech"] = out.tech.fillna(NO_SETTER)
+        out["side"] = out.side.fillna(out.netImbalanceVolume.map(lambda v: None if pd.isna(v) else ("offer" if v >= 0 else "bid")))
+        out = out.rename(columns={"systemSellPrice": "price"})
+    else:
+        out["price"] = None
+    return out[cols].sort_values("startTime").reset_index(drop=True)
+
+
+def _setter_rows(df: pd.DataFrame) -> list[list]:
+    code = {c: i for i, c in enumerate(SETTER_CATS)}
+    return [[int(r.startTime.timestamp() // 1800), code.get(r.tech, -1),
+             1 if r.side == "offer" else (-1 if r.side == "bid" else 0), _num(r.price, 2)]
+            for r in df.itertuples()]
+
+
+def update_price_setters(store: Store, registry: dict[str, DatasetSpec], tmap: dict, now) -> dict:
+    """Incremental: keep earlier periods from the previous file, recompute the last REWRITE_RECENT_DAYS days and
+    anything newer than the file; a SETTER_VERSION change recomputes everything, one month at a time."""
+    path = f"{store.root}/web/bm/price_setters.json"
+    old = None
+    if store.fs.exists(path):
+        try:
+            with store.fs.open(path, "rb") as f:
+                old = json.loads(f.read())
+        except Exception as e:                                    # corrupt or unreadable: rebuild
+            log.warning("could not read %s (%s); rebuilding", path, e)
+    keep: list[list] = []
+    months = store.partitions("bm_stack")
+    if not months:
+        return {"cats": SETTER_CATS, "none": NO_SETTER, "rows": []}
+    if old and old.get("version") == SETTER_VERSION and old.get("rows"):
+        cutoff = (now.tz_convert(TZ).normalize() - pd.Timedelta(days=REWRITE_RECENT_DAYS - 1)).tz_convert("UTC")
+        cut = int(cutoff.timestamp() // 1800)
+        keep = [r for r in old["rows"] if r[0] < cut]
+        start = cutoff
+    else:
+        start = pd.Timestamp(months[0] + "-01", tz="UTC")
+    rows = []
+    for m in pd.period_range(start.strftime("%Y-%m"), now.strftime("%Y-%m"), freq="M"):
+        lo = max(start, pd.Timestamp(str(m) + "-01", tz="UTC"))
+        hi = min(now, (pd.Timestamp(str(m) + "-01", tz="UTC") + pd.offsets.MonthBegin(1)))
+        stack = store.read(registry["bm_stack"], lo, hi)
+        if stack.empty:
+            continue
+        prices = store.read(registry["system_prices"], lo, hi)
+        if not prices.empty:  # only periods the stack data covers (later ones may not be published yet)
+            prices = prices[(prices.startTime >= stack.startTime.min()) & (prices.startTime <= stack.startTime.max())]
+        rows += _setter_rows(price_setters(stack, prices, tmap))
+    merged = {r[0]: r for r in keep}
+    merged.update({r[0]: r for r in rows})
+    out = {"version": SETTER_VERSION, "cats": SETTER_CATS, "none": NO_SETTER,
+           "fields": ["halfHourSinceEpoch", "cat (-1 = none)", "side (1 offer, -1 bid)", "systemPrice"],
+           "rows": [merged[k] for k in sorted(merged)]}
+    store.write_json(path, out, compact=True)
+    return out
+
+
+def setter_summary(rows: list[list], dates: list[str]) -> dict:
+    """Share of settlement periods set by each category, per settlement day (for the KPI tile and tests)."""
+    if not rows:
+        return {}
+    df = pd.DataFrame(rows, columns=["hh", "cat", "side", "price"])
+    df["day"] = _settlement_date(pd.to_datetime(df.hh * 1800, unit="s", utc=True))
+    df["name"] = df.cat.map(lambda c: SETTER_CATS[c] if c >= 0 else NO_SETTER)
+    t = df.pivot_table(index="day", columns="name", values="hh", aggfunc="count").reindex(dates).fillna(0)
+    return {c: [int(v) for v in t[c]] for c in t.columns}
+
+
 def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     units = load_bmunits(store)
     tmap = tech_map(units)
     summary = build_summary(store, registry, units, now)
+    setters = update_price_setters(store, registry, tmap, now)
+    summary["price_setter_counts"] = setter_summary(setters["rows"], summary["dates"])
 
     # stack files: write missing days within STACK_DAYS, always rewrite the most recent days, prune old
     today = now.tz_convert(TZ).normalize()
@@ -206,8 +320,11 @@ def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
             "Indicative data from Elexon's settlement calculations: values can change in later settlement runs.",
             "Volumes are accepted bid/offer volumes per BM unit (offers positive, bids negative), from Elexon's indicative volumes.",
             "Cashflows: positive = paid to the unit, negative = paid by the unit.",
-            "Technology comes from Elexon's BM unit reference data; units without a fuel type are shown as Unmapped "
-            "(or Other for virtual and supplier units, which include many batteries).",
+            "Technology comes from Elexon's BM unit reference data. Batteries have no fuel type there, so they are "
+            "identified from unit names, lead parties and unit codes (best effort); Other includes nuclear, coal, "
+            "demand-side and aggregated units, and units without a fuel type.",
+            "Price setter = the technology of the accepted action(s) carrying the final, most expensive MWh left after "
+            "tagging (the PAR volume), which sets the imbalance price.",
         ],
     }
     store.write_json(f"{store.root}/web/bm/summary.json", out, compact=True)

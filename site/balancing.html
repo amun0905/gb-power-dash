@@ -24,6 +24,9 @@
   table.rank td.l, table.rank th.l { text-align: left; }
   .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
   .card-head .seg button { padding: 3px 10px; font-size: 12px; }
+  .split { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
+  .split h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -55,6 +58,30 @@
       <p class="note">Each block is one accepted action in that half-hour: width = volume, height = price. Offers are sorted cheapest first, bids dearest first.
         Faded blocks were tagged out before pricing (for example most system-flagged, i.e. constraint, actions); the outlined block set the price. Line = system price.
         Grey = non-BM balancing services (DISBSAD). Use the arrow keys after clicking the period list to step through the day.</p>
+    </article>
+
+    <article class="card span-12" data-card="setter">
+      <div class="card-head"><h2>Who set the imbalance price</h2><span class="unit" id="setter-unit">share of settlement periods</span>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="System state" id="ss">
+            <button data-s="all" aria-pressed="true">All</button><button data-s="offer">System short</button><button data-s="bid">System long</button>
+          </div>
+          <div class="seg" role="group" aria-label="Range" id="srange">
+            <button data-r="30" aria-pressed="true">30d</button><button data-r="90">90d</button><button data-r="all">All</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="legend" id="setter-legend"></div>
+      <div class="split">
+        <div><h3 id="setter-time-title">By day</h3><div class="chart" id="c-setter"></div></div>
+        <div><h3>By time of day (UK)</h3><div class="chart" id="c-setter-hour"></div></div>
+      </div>
+      <div class="table-wrap"></div>
+      <p class="note">The price setter is the technology of the accepted action carrying the last, most expensive MWh left after tagging (the PAR volume):
+        offers when the system is short, bids when it is long. If that MWh is split between actions, the technology with most of it is credited.
+        None = no action left after tagging, so the price came from the default rule. Batteries are identified from unit names and codes, so a few may sit in Other.
+        Hover for the average price each technology set.</p>
     </article>
 
     <article class="card span-12" data-card="daily">
@@ -98,9 +125,9 @@
   const params = new URLSearchParams(location.search);
   const BASE = params.get("bm") || cfg.BM_URL || (cfg.DATA_URL || "").replace(/overview\.json.*$/, "") + "bm/";
   const TZ = "Europe/London";
-  const TECH_VAR = { "Gas": "--fuel-gas", "Wind": "--fuel-wind", "Pumped storage": "--fuel-ps", "Other (incl. batteries)": "--fuel-other",
-                     "Interconnector": "--fuel-imports", "Biomass": "--fuel-biomass", "Unmapped": "--fuel-nuclear", "Hydro": "--fuel-hydro",
-                     "Non-BM (DISBSAD)": "--non-bm" };
+  const TECH_VAR = { "Gas": "--fuel-gas", "Wind": "--fuel-wind", "Pumped storage": "--fuel-ps", "Other": "--fuel-other",
+                     "Interconnector": "--fuel-imports", "Biomass": "--fuel-biomass", "Battery": "--fuel-nuclear", "Hydro": "--fuel-hydro",
+                     "Non-BM (DISBSAD)": "--non-bm", "None": "--no-setter" };
   const F = { SO: 1, CADL: 2, STOR: 4, REPRICED: 8, PAR: 16, TAGGED: 32 };
 
   let S = null, DAY = null, STACK = null, SPI = -1, SIDE = null, MEASURE = "volume", NDAYS = 30, TOPD = "7";
@@ -120,6 +147,13 @@
   }
 
   // ---------- KPIs (last complete settlement day) ----------
+  function setterTile(i) {
+    const c = S.price_setter_counts || {};
+    const tot = Object.values(c).reduce((s, a) => s + (a[i] || 0), 0);
+    const top = Object.entries(c).filter(([k]) => k !== "None").sort((a, b) => (b[1][i] || 0) - (a[1][i] || 0))[0];
+    if (!tot || !top) return ["Main price setter", "–", "", fmtDay(S.dates[i])];
+    return ["Main price setter", top[0].replace(" (DISBSAD)", ""), "", `${num(100 * top[1][i] / tot, 0)}% of periods`];
+  }
   function drawKpis() {
     const i = S.dates.length - 2; if (i < 0) return;
     const sum = (o) => Object.values(o).reduce((s, a) => s + (a[i] || 0), 0);
@@ -129,7 +163,7 @@
       ["Offers accepted", num(vO / 1000, 1), "GWh", fmtDay(S.dates[i])],
       ["Bids accepted", num(Math.abs(vB) / 1000, 1), "GWh", fmtDay(S.dates[i])],
       ["Offer cashflow", gbp(cO / 1e6, 1) + "m", "", "Paid to units"],
-      ["Bid cashflow", gbp(cB / 1e6, 1) + "m", "", cB < 0 ? "Net paid by units" : "Net paid to units"],
+      setterTile(i),
       ["Wind turned down", num(Math.abs(windBid) / 1000, 1), "GWh", "Accepted wind bids"],
       ["Gas turned up", num(gasOffer / 1000, 1), "GWh", "Accepted gas offers"],
     ];
@@ -221,6 +255,72 @@
          r[2] & F.TAGGED ? "tagged out" : "", r[2] & F.PAR ? "PRICE-SETTING" : ""].filter(Boolean).join(" ")]));
   }
 
+  // ---------- price setters ----------
+  let PS = null, SS = "all", SRANGE = "30";
+  const fmtUkDay = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+  const fmtUkHour = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", hourCycle: "h23" });
+  async function loadSetters() {
+    const d = await getJson(`${BASE}price_setters.json`);
+    const names = [...d.cats];
+    PS = { order: [...names, d.none], rows: d.rows.map(([hh, c, side, price]) => {
+      const t = hh * 1800e3;
+      return { day: fmtUkDay.format(t), hour: +fmtUkHour.format(t), cat: c >= 0 ? names[c] : d.none, side, price };
+    }) };
+  }
+  function weekOf(day) {                      // Monday of that week, as YYYY-MM-DD
+    const d = new Date(day + "T12:00Z"); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    return d.toISOString().slice(0, 10);
+  }
+  function drawSetters() {
+    if (!PS || !PS.rows.length) return;
+    const days = [...new Set(PS.rows.map((r) => r.day))].sort();
+    const keepDays = SRANGE === "all" ? days : days.slice(-(+SRANGE));
+    const keep = new Set(keepDays);
+    const rows = PS.rows.filter((r) => keep.has(r.day) && (SS === "all" || (SS === "offer" ? r.side === 1 : r.side === -1)));
+    const weekly = keepDays.length > 92;
+    const keyOf = weekly ? (r) => weekOf(r.day) : (r) => r.day;
+    const buckets = [...new Set(keepDays.map((d) => weekly ? weekOf(d) : d))];
+    const cats = PS.order.filter((c) => rows.some((r) => r.cat === c));
+    const agg = (keys, kf) => {
+      const m = new Map(keys.map((k) => [k, { n: 0, by: {} }]));
+      rows.forEach((r) => { const b = m.get(kf(r)); if (!b) return; b.n++;
+        const e = b.by[r.cat] || (b.by[r.cat] = { n: 0, sum: 0, np: 0 }); e.n++; if (r.price != null) { e.sum += r.price; e.np++; } });
+      return m;
+    };
+    const byTime = agg(buckets, keyOf), hours = [...Array(24).keys()], byHour = agg(hours, (r) => r.hour);
+    document.getElementById("setter-time-title").textContent = weekly ? "By week (week starting)" : "By day";
+    document.getElementById("setter-unit").textContent = `share of settlement periods${SS === "offer" ? " · system short" : SS === "bid" ? " · system long" : ""}`;
+    document.getElementById("setter-legend").innerHTML = cats.map((c) => `<span><span class="sw" style="background:${colorOf(c)}"></span>${c}</span>`).join("");
+
+    const tip = (title, b) => {
+      const lines = cats.filter((c) => b.by[c]).sort((x, y) => b.by[y].n - b.by[x].n).map((c) => { const e = b.by[c];
+        return `<tr><td><span class="sw" style="background:${colorOf(c)}"></span>${c}</td><td style="text-align:right;padding-left:12px">${num(100 * e.n / b.n, 0)}%</td>` +
+               `<td style="text-align:right;padding-left:12px">${e.n}</td><td style="text-align:right;padding-left:12px">${e.np ? gbp(e.sum / e.np, 0) : "–"}</td></tr>`; }).join("");
+      return `<b>${title}</b> · ${b.n} periods<table style="font-size:12px;margin-top:4px"><tr><td></td><td style="text-align:right;padding-left:12px">Share</td>` +
+             `<td style="text-align:right;padding-left:12px">SPs</td><td style="text-align:right;padding-left:12px">Avg price</td></tr>${lines}</table>`;
+    };
+    const opt = (labels, map, keys, titleOf) => ({
+      animation: false,
+      textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },
+      grid: { left: 44, right: 8, top: 10, bottom: 28 },
+      xAxis: { type: "category", data: labels, axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } },
+               axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true } },
+      yAxis: { type: "value", min: 0, max: 100, interval: 25, axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => v + "%" },
+               splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { trigger: "axis", transitionDuration: 0, confine: true, axisPointer: { type: "shadow" },
+                 backgroundColor: css("--surface-1"), borderColor: css("--border"), textStyle: { color: css("--text-primary"), fontSize: 12 },
+                 formatter: (ps) => { const k = keys[ps[0].dataIndex], b = map.get(k); return b && b.n ? tip(titleOf(k), b) : ""; } },
+      series: cats.map((c) => ({ name: c, type: "bar", stack: "s", barCategoryGap: "18%",
+        itemStyle: { color: colorOf(c), borderColor: css("--surface-1"), borderWidth: 1 },
+        data: keys.map((k) => { const b = map.get(k); return b.n ? 100 * ((b.by[c] || {}).n || 0) / b.n : null; }) })),
+    });
+    charts.setter.setOption(opt(buckets.map(fmtDay), byTime, buckets, (k) => (weekly ? "Week of " : "") + fmtDay(k)), true);
+    charts.setterHour.setOption(opt(hours.map((h) => String(h).padStart(2, "0")), byHour, hours,
+      (h) => `${String(h).padStart(2, "0")}:00–${String(h + 1).padStart(2, "0")}:00`), true);
+    setTable("setter", [weekly ? "Week starting" : "Day", "Periods", ...cats.map((c) => `${c} %`)],
+      buckets.map((k) => { const b = byTime.get(k); return [fmtDay(k), b.n, ...cats.map((c) => b.n ? num(100 * ((b.by[c] || {}).n || 0) / b.n, 0) : "–")]; }));
+  }
+
   // ---------- daily by technology ----------
   function drawDaily() {
     const n = S.dates.length, i0 = Math.max(0, n - NDAYS);
@@ -292,7 +392,7 @@
     const card = b.closest(".card"), key = card.dataset.card;
     card.classList.toggle("show-table");
     b.textContent = card.classList.contains("show-table") ? "Chart" : "Table";
-    if (card.classList.contains("show-table")) renderTable(key); else charts[key] && charts[key].resize();
+    if (card.classList.contains("show-table")) renderTable(key); else Object.values(charts).forEach((c) => c.resize());
   }));
 
   // ---------- wiring ----------
@@ -306,6 +406,8 @@
   seg("measure", "m", (v) => { MEASURE = v; }, drawDaily);
   seg("days", "d", (v) => { NDAYS = +v; }, drawDaily);
   seg("topdays", "t", (v) => { TOPD = v; }, drawTop);
+  seg("ss", "s", (v) => { SS = v; }, drawSetters);
+  seg("srange", "r", (v) => { SRANGE = v; }, drawSetters);
   document.getElementById("day").addEventListener("change", (e) => loadDay(e.target.value, true).catch(showError));
   document.getElementById("sp").addEventListener("change", (e) => { SPI = +e.target.value; SIDE = null; drawStack(); });
 
@@ -319,6 +421,7 @@
       S = await getJson(`${BASE}summary.json`);
       document.getElementById("banner").style.display = "none";
       drawKpis(); drawDaily(); drawTop();
+      loadSetters().then(drawSetters).catch((e) => console.warn("price setters:", e));
       const atLatest = !DAY || DAY === S.stack_dates[S.stack_dates.length - 1];
       fillDays();
       if (first || atLatest) { delete cache[DAY]; await loadDay(DAY, !first); }
@@ -329,8 +432,10 @@
 
   charts.stack = echarts.init(document.getElementById("c-stack"));
   charts.daily = echarts.init(document.getElementById("c-daily"));
+  charts.setter = echarts.init(document.getElementById("c-setter"));
+  charts.setterHour = echarts.init(document.getElementById("c-setter-hour"));
   window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); drawSetters(); });
   load(true);
   setInterval(() => load(false), (cfg.REFRESH_MINUTES || 5) * 60e3);
 })();
