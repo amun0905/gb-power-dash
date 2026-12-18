@@ -40,6 +40,14 @@
   .chart.mw { height: 340px; } .chart.bo { height: 230px; }
   table.rank tr.pick { cursor: pointer; } table.rank tr.pick:hover td { background: var(--grid); }
   [data-card="unit"].show-table h3, [data-card="unit"].show-table #u-legend { display: none; }
+  details.browse { margin: 8px 0 4px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+  details.browse summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); }
+  details.browse .bctl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; font-size: 12.5px; color: var(--text-secondary); }
+  details.browse select { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
+                          background: var(--surface-1); color: var(--text-primary); max-width: 320px; }
+  details.browse .blist { max-height: 340px; overflow: auto; }
+  details.browse .more { font: inherit; font-size: 12.5px; margin: 6px 0 2px; padding: 3px 10px; border: 1px solid var(--border);
+                         border-radius: 6px; background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
   .status { font-size: 12.5px; color: var(--text-muted); min-height: 1em; }
 </style>
 </head>
@@ -127,12 +135,12 @@
     <article class="card span-6">
       <div class="card-head"><h2>Most active lead parties</h2><span class="unit" id="parties-unit">last 7 days</span></div>
       <div style="overflow:auto" id="t-parties"></div>
-      <p class="note">Lead party = the company registered as responsible for the unit (often the trader or optimiser, not the owner).</p>
+      <p class="note">Lead party = the company registered as responsible for the unit (often the trader or optimiser, not the owner). Click a party to list its units in the unit explorer.</p>
     </article>
     <article class="card span-12" data-card="unit" id="unit-explorer">
       <div class="card-head"><h2>Unit explorer</h2><span class="unit">one BM unit, one settlement day, live from Elexon</span>
         <div class="controls">
-          <input type="search" id="u-search" list="u-list" placeholder="Unit code, name or lead party" aria-label="BM unit" autocomplete="off">
+          <input type="search" id="u-search" list="u-list" placeholder="Unit code or site name, e.g. Pillswood" aria-label="BM unit" autocomplete="off">
           <datalist id="u-list"></datalist>
           <button class="navbtn" id="u-prev" aria-label="Previous day">‹</button>
           <input type="date" id="u-day" aria-label="Settlement day">
@@ -140,6 +148,16 @@
           <span class="tools"><button data-toggle-table>Table</button></span>
         </div>
       </div>
+      <details class="browse" id="u-browse">
+        <summary>Browse units by technology or lead party</summary>
+        <div class="bctl">
+          <label>Technology <select id="b-tech"><option value="">All</option></select></label>
+          <label>Lead party <select id="b-party"><option value="">All</option></select></label>
+          <span id="b-count"></span>
+        </div>
+        <div class="blist" id="b-list"></div>
+        <button class="more" id="b-more" hidden>Show more</button>
+      </details>
       <div class="unithead" id="u-head"></div>
       <div class="unitstats" id="u-stats"></div>
       <div class="status" id="u-status"></div>
@@ -412,7 +430,7 @@
       T.units.map((u) => `<tr class="pick" data-unit="${u.name}" title="Open in the unit explorer"><td class="l">${u.name}</td><td class="l">${u.party || ""}</td><td class="l"><span class="sw" style="background:${colorOf(u.tech)}"></span>${u.tech}</td>
         <td>${num(u.offerMWh)}</td><td>${num(u.bidMWh)}</td><td>${k(u.offerCash)}</td><td>${k(u.bidCash)}</td></tr>`).join("")}</tbody></table>`;
     document.getElementById("t-parties").innerHTML = `<table class="rank">${head("Lead party", "")}<tbody>${
-      T.parties.map((u) => `<tr><td class="l">${u.name || "(unknown)"}</td>
+      T.parties.map((u) => `<tr class="pick" data-party="${(u.name || "").replace(/"/g, "&quot;")}" title="List this party's units in the unit explorer"><td class="l">${u.name || "(unknown)"}</td>
         <td>${num(u.offerMWh)}</td><td>${num(u.bidMWh)}</td><td>${k(u.offerCash)}</td><td>${k(u.bidCash)}</td></tr>`).join("")}</tbody></table>`;
     document.getElementById("units-unit").textContent = document.getElementById("parties-unit").textContent = `last ${TOPD} days`;
   }
@@ -438,6 +456,7 @@
     const dl = document.getElementById("u-list");
     dl.innerHTML = UNITS.slice(0, 1500).map((u) => `<option value="${u[0]}">${[u[1], u[2], u[3]].filter(Boolean).join(" · ")}</option>`).join("");
     UNITS.forEach((u) => uMap.set(u[0], u));
+    fillBrowse();
   }
   function unitLabel(id) { const u = uMap.get(id); return u ? [u[1], u[2]].filter(Boolean).join(" · ") : ""; }
 
@@ -590,12 +609,60 @@
     const up = v.toUpperCase();
     const hit = uMap.has(v) ? v : (UNITS || []).find((u) => u[0].toUpperCase() === up || u[0].toUpperCase().endsWith("_" + up) ||
       (u[1] && u[1].toLowerCase().includes(v.toLowerCase())))?.[0];
-    if (hit) setUnit(hit); else document.getElementById("u-status").textContent = `No BM unit matches “${v}”.`;
+    if (hit) { setUnit(hit); return; }
+    const low = v.toLowerCase();
+    const party = (UNITS || []).find((u) => u[2] && u[2].toLowerCase() === low)?.[2] || (UNITS || []).find((u) => u[2] && u[2].toLowerCase().includes(low))?.[2];
+    const tech = (S ? S.techs : []).find((t) => t.toLowerCase().startsWith(low));
+    if (party || tech) { openBrowse(party ? party : "", party ? "" : tech); document.getElementById("u-status").textContent = `Showing ${party || tech} units below the search box: pick one.`; }
+    else document.getElementById("u-status").textContent = `No BM unit, lead party or technology matches “${v}”.`;
   });
   document.getElementById("u-day").addEventListener("change", (e) => e.target.value && setUDay(e.target.value));
   document.getElementById("u-prev").addEventListener("click", () => setUDay(addDay(UDAY, -1)));
   document.getElementById("u-next").addEventListener("click", () => setUDay(addDay(UDAY, 1)));
+  document.getElementById("t-parties").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-party]"); if (!tr || !tr.dataset.party) return;
+    openBrowse(tr.dataset.party, ""); document.getElementById("unit-explorer").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
   document.getElementById("t-units").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-unit]"); if (tr) setUnit(tr.dataset.unit, true); });
+
+  // ---------- browse units ----------
+  let BLIMIT = 40;
+  function fillBrowse() {
+    if (!UNITS || !UNITS.length) return;
+    const techs = [...S.techs].filter((t) => UNITS.some((u) => u[3] === t));
+    document.getElementById("b-tech").innerHTML = `<option value="">All</option>` + techs.map((t) => `<option>${t}</option>`).join("");
+    const act = new Map();
+    UNITS.forEach((u) => { if (u[2]) act.set(u[2], (act.get(u[2]) || 0) + (u[6] || 0)); });
+    const parties = [...act.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    document.getElementById("b-party").innerHTML = `<option value="">All</option>` +
+      parties.map(([p, v]) => `<option value="${p.replace(/"/g, "&quot;")}">${p}${v ? "" : " (no accepted volume)"}</option>`).join("");
+    drawBrowse();
+  }
+  function drawBrowse() {
+    if (!UNITS) return;
+    const t = document.getElementById("b-tech").value, p = document.getElementById("b-party").value;
+    const hits = UNITS.filter((u) => (!t || u[3] === t) && (!p || u[2] === p));      // already sorted by accepted MWh
+    const days = S ? S.dates.length : 60;
+    document.getElementById("b-count").textContent = `${num(hits.length)} unit${hits.length === 1 ? "" : "s"}, most active first`;
+    const cap = (u) => [u[4] ? `${num(u[4])}` : "", u[5] ? `−${num(Math.abs(u[5]))}` : ""].filter(Boolean).join(" / ");
+    document.getElementById("b-list").innerHTML = hits.length ? `<table class="rank"><thead><tr><th class="l">Unit</th><th class="l">Name</th>` +
+      `<th class="l">Lead party</th><th class="l">Technology</th><th>Capacity MW</th><th>Accepted MWh, ${days}d</th></tr></thead><tbody>` +
+      hits.slice(0, BLIMIT).map((u) => `<tr class="pick" data-unit="${u[0]}" title="Open in the unit explorer"><td class="l">${u[0]}</td><td class="l">${u[1] || ""}</td>` +
+        `<td class="l">${u[2] || ""}</td><td class="l"><span class="sw" style="background:${colorOf(u[3])}"></span>${u[3]}</td><td>${cap(u)}</td><td>${num(u[6] || 0)}</td></tr>`).join("") +
+      `</tbody></table>` : `<p class="status">No units match.</p>`;
+    const more = document.getElementById("b-more");
+    more.hidden = hits.length <= BLIMIT; more.textContent = `Show more (${num(hits.length - BLIMIT)} left)`;
+  }
+  document.getElementById("b-tech").addEventListener("change", () => { BLIMIT = 40; drawBrowse(); });
+  document.getElementById("b-party").addEventListener("change", () => { BLIMIT = 40; drawBrowse(); });
+  document.getElementById("b-more").addEventListener("click", () => { BLIMIT += 100; drawBrowse(); });
+  document.getElementById("b-list").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-unit]"); if (tr) setUnit(tr.dataset.unit); });
+  function openBrowse(party, tech) {
+    const d = document.getElementById("u-browse"); d.open = true;
+    if (party != null) document.getElementById("b-party").value = party;
+    if (tech != null) document.getElementById("b-tech").value = tech;
+    BLIMIT = 40; drawBrowse();
+  }
 
   // ---------- table view ----------
   const tables = {};
