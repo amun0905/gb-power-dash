@@ -303,6 +303,22 @@ def write_units(store: Store, units: pd.DataFrame, tmap: dict, activity: dict) -
                      compact=True)
 
 
+def battery_bm(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFrame, dates: list[str]) -> dict:
+    """What battery BM units earned per MW per day over the summary window: the best quarter of units and the fleet
+    average. Accepted energy is valued at the half-hour's market price (see export_flex.bm_revenue)."""
+    from .export_flex import TOP_SHARE, bm_revenue, reference_price
+    if not dates:
+        return {}
+    lo = pd.Timestamp(dates[0], tz=TZ).tz_convert("UTC")
+    hi = (pd.Timestamp(dates[-1], tz=TZ) + pd.Timedelta(days=1)).tz_convert("UTC")
+    get = lambda name: store.read(registry[name], lo, hi) if name in registry else pd.DataFrame()
+    cash, vol = get("bm_cashflows"), get("bm_volumes")
+    ref = reference_price(get("market_index_mid"), get("da_gb_n2ex"))
+    fleet, mw, n, top = bm_revenue(cash, units, vol, ref)
+    as_list = lambda s: [_num(s.get(d), 1) if d in s.index else None for d in dates]
+    return {"top": as_list(top), "fleet": as_list(fleet), "fleetMW": round(mw), "units": n, "topShare": TOP_SHARE}
+
+
 def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     units = load_bmunits(store)
@@ -311,6 +327,7 @@ def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     setters = update_price_setters(store, registry, tmap, now)
     summary["price_setter_counts"] = setter_summary(setters["rows"], summary["dates"])
     write_units(store, units, tmap, summary.pop("_activity"))
+    summary["battery_bm"] = battery_bm(store, registry, units, summary["dates"])
 
     # stack files: write missing days within STACK_DAYS, always rewrite the most recent days, prune old
     today = now.tz_convert(TZ).normalize()

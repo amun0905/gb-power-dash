@@ -1,7 +1,8 @@
 """Web JSON for the Flexibility & capacity tab (web/flex/summary.json).
 
 Three parts:
-  * battery   what 1 MW of a 2-hour battery could have earned per day from each revenue stream, on its own
+  * battery   what 1 MW of a 2-hour battery could have earned per day from each revenue stream, on its own,
+              at the market's own prices (price signals, an upper bound), plus the Capacity Market as an add-on
   * services  daily average clearing price and cleared MW per ancillary-service product (EAC auctions)
   * cm        Capacity Market auctions: clearing price, target vs awarded, capacity won by fuel type
 
@@ -10,15 +11,10 @@ Battery streams (£ per MW per day; each assumes the battery does only that one 
   Dynamic Containment / Moderation / Regulation   high + low product held together, every EFA block:
                                                   sum over blocks of block hours x (high price + low price)
   Quick Reserve, Balancing Reserve                positive + negative product every half hour: sum of 0.5 h x prices
-  Wholesale arbitrage                             GB day-ahead (N2EX hourly): one full cycle a day, charge in the two
-                                                  cheapest hours, discharge in the two dearest, 88 % round trip,
-                                                  perfect foresight
-  BM, top quarter of batteries                    realised: each battery BM unit's margin per MW of its capacity, averaged
-                                                  over the best quarter of units that day (idle units count as 0; the fleet
-                                                  average is exported too). Margin = BM cashflow
-                                                  minus the accepted energy valued at the half-hour's market price (MIP,
-                                                  else day-ahead): an offer earns its price above the market, a bid earns
-                                                  the market value of the energy the battery takes in, less what it pays
+  Wholesale arbitrage                             GB day-ahead (N2EX hourly), perfect foresight: the best hour-by-hour
+                                                  schedule for the day (see optimise_day): 1 MW in or out per hour, at most
+                                                  2 MWh stored, starts and ends the day empty, at most two full cycles,
+                                                  88 % round trip (lost on the way out)
   Capacity Market (add-on)                        paid on top of the others: T-4 clearing price for that delivery year x the 2-hour storage
                                                   de-rating factor, spread evenly over the year
 """
@@ -33,7 +29,6 @@ import pandas as pd
 from .export_bm import TZ, tech_map
 from .registry import DatasetSpec
 from .sources import attribution
-from .sources.elexon_bm import load_bmunits
 from .storage import Store
 
 log = logging.getLogger(__name__)
@@ -41,6 +36,7 @@ log = logging.getLogger(__name__)
 START = "2024-01-01"
 ROUND_TRIP = 0.88
 DURATION_H = 2
+MAX_CYCLES = 2
 
 PRODUCTS = {
     # code: (service, direction label)
@@ -52,13 +48,13 @@ PRODUCTS = {
     "PBR": ("Balancing Reserve", "positive"), "NBR": ("Balancing Reserve", "negative"),
 }
 # Order = stacking/legend order, checked with the palette validator.
-BM_STREAM = "BM, top quarter of batteries"
 CM_STREAM = "Capacity Market (add-on)"
 STREAMS = ["Dynamic Containment", "Dynamic Moderation", "Dynamic Regulation", "Quick Reserve",
-           "Balancing Reserve", "Wholesale arbitrage", BM_STREAM, CM_STREAM]
+           "Balancing Reserve", "Wholesale arbitrage", CM_STREAM]
 # Price signals: what 1 MW earns at the market's own prices if it does that one thing all day (an upper bound).
-# Realised: what batteries actually made. Add-on: paid on top of whatever else the battery does.
-KIND = {s: "signal" for s in STREAMS} | {BM_STREAM: "realised", CM_STREAM: "addon"}
+# Add-on: paid on top of whatever else the battery does. (What batteries actually earned in the Balancing
+# Mechanism is on the Balancing tab: bm_revenue() below is used by export_bm.)
+KIND = {s: "signal" for s in STREAMS} | {CM_STREAM: "addon"}
 TOP_SHARE = 0.25
 
 CM_FUEL_GROUPS = {
@@ -108,19 +104,36 @@ def service_revenue(auctions: pd.DataFrame) -> pd.DataFrame:
     return g[ok].gbp.unstack("service")
 
 
+def optimise_day(prices) -> float:
+    """Best day-ahead arbitrage for a 1 MW / DURATION_H MWh battery over one day's hourly prices (£/MWh), in £.
+
+    Each hour the battery either charges 1 MWh (pays the price), discharges 1 MWh from store (sells ROUND_TRIP MWh at
+    the price) or does nothing, so it can never charge and discharge at once. It holds 0..DURATION_H MWh, starts and
+    ends the day empty (so it must charge before it sells) and discharges at most MAX_CYCLES x DURATION_H MWh.
+    Solved exactly by dynamic programming over (hour, energy stored, energy discharged so far): at most a few hundred
+    states, so it is quick and has no solver to install."""
+    cap, max_out = DURATION_H, MAX_CYCLES * DURATION_H
+    best = {(0, 0): 0.0}                              # (stored MWh, discharged MWh so far) -> best £ so far
+    for p in prices:
+        nxt: dict[tuple[int, int], float] = {}
+        for (soc, out), v in best.items():
+            for d_soc, gain in ((0, 0.0), (1, -p), (-1, ROUND_TRIP * p)):
+                s2, o2 = soc + d_soc, out + (1 if d_soc < 0 else 0)
+                if 0 <= s2 <= cap and o2 <= max_out and nxt.get((s2, o2), -math.inf) < v + gain:
+                    nxt[(s2, o2)] = v + gain
+        best = nxt
+    return max([v for (soc, _), v in best.items() if soc == 0], default=0.0)
+
+
 def arbitrage_revenue(da: pd.DataFrame) -> pd.Series:
-    """£/MW/day from one day-ahead cycle: buy DURATION_H MWh in the cheapest hours, sell DURATION_H x ROUND_TRIP
-    in the dearest. Hours with no price are skipped; days with fewer than 20 hourly prices are left out."""
+    """£/MW/day from optimise_day on each UK day's hourly day-ahead prices, in time order. Hours with no price are
+    skipped; days with fewer than 20 hourly prices are left out."""
     if da.empty:
         return pd.Series(dtype=float)
-    d = da.dropna(subset=["price"]).assign(day=lambda x: _day(x.startTime))
+    d = da.dropna(subset=["price"]).sort_values("startTime").assign(day=lambda x: _day(x.startTime))
 
     def one(p):
-        if len(p) < 20:
-            return float("nan")
-        p = p.sort_values().to_numpy()
-        k = DURATION_H
-        return max(0.0, ROUND_TRIP * p[-k:].sum() - p[:k].sum())
+        return float("nan") if len(p) < 20 else optimise_day(p.to_numpy())
     return d.groupby("day").price.apply(one)
 
 
@@ -217,22 +230,17 @@ def cm_section(cm: pd.DataFrame, cap: pd.DataFrame) -> dict:
 
 # ---------------------------------------------------------------- write
 
-def build_flex(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFrame | None = None, now=None) -> dict:
+def build_flex(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     start = pd.Timestamp(START, tz=TZ).tz_convert("UTC")
     end = now + pd.Timedelta(days=2)
     read = lambda name, s=start, e=end: store.read(registry[name], s, e) if name in registry else pd.DataFrame()
-    auctions, da, cash = read("as_auctions"), read("da_gb_n2ex"), read("bm_cashflows")
-    vol = read("bm_volumes")
-    mid = read("market_index_mid", cash.startTime.min() if not cash.empty else start)
+    auctions, da = read("as_auctions"), read("da_gb_n2ex")
     cm, cap = read("cm_auctions", None, None), read("cm_capacity", None, None)
-    if units is None:
-        units = load_bmunits(store) if not cash.empty else pd.DataFrame()
 
     svc = service_revenue(auctions)
     arb = arbitrage_revenue(da)
-    bm_fleet, bat_mw, bat_n, bm_top = bm_revenue(cash, units, vol, reference_price(mid, da))
-    known = set(svc.index) | set(arb.index) | set(bm_top.index)
+    known = set(svc.index) | set(arb.index)
     if not known:
         days = []
     else:
@@ -243,7 +251,6 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFra
     for s in STREAMS[:5]:
         streams[s] = _series(svc[s], days) if s in svc else [None] * len(days)
     streams["Wholesale arbitrage"] = _series(arb, days)
-    streams[BM_STREAM] = _series(bm_top, days)
     streams[CM_STREAM] = _series(cmr, days)
 
     # ancillary-service prices and volumes per product: daily averages (volume-weighted by hours)
@@ -269,16 +276,14 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFra
         "days": days,
         "battery": {
             "streams": streams, "order": STREAMS, "kind": KIND,
-            "bmFleetAverage": _series(bm_fleet, days),
-            "assumptions": {"durationHours": DURATION_H, "roundTrip": ROUND_TRIP,
-                            "bmFleetMW": round(bat_mw), "bmFleetUnits": bat_n, "bmTopShare": TOP_SHARE},
+            "assumptions": {"durationHours": DURATION_H, "roundTrip": ROUND_TRIP, "maxCycles": MAX_CYCLES},
         },
         "services": {
             "products": {p: {"service": s, "direction": d} for p, (s, d) in PRODUCTS.items() if p in svc_daily},
             "daily": svc_daily, "latestDeliveryDay": latest_auction,
         },
         "cm": cm_section(cm, cap),
-        "attribution": [a for a in {attribution("neso_sql"), attribution("neso"), attribution("elexon_bm")} if a],
+        "attribution": [a for a in {attribution("neso_sql"), attribution("neso")} if a],
     }
 
 

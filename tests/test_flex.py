@@ -120,14 +120,22 @@ def test_service_revenue_full_efa_day_only():
     assert service_revenue(a.iloc[1:]).empty
 
 
-def test_arbitrage_one_cycle_two_hours():
-    prices = [50.0] * 24
-    prices[3], prices[4], prices[17], prices[18] = 10, 20, 150, 130
-    da = pd.DataFrame({"startTime": pd.date_range("2026-12-18T00:00Z", periods=24, freq="h"), "price": prices})
-    assert arbitrage_revenue(da).loc["2026-12-18"] == pytest.approx(0.88 * 280 - 30)
-    flat = da.assign(price=50.0)
-    assert arbitrage_revenue(flat).loc["2026-12-18"] == 0      # never negative: the battery would just not cycle
-    assert arbitrage_revenue(da.iloc[:10]).isna().all()          # too few hours
+def test_arbitrage_respects_order_capacity_and_cycles():
+    from gbdash.export_flex import optimise_day
+    flat = [50.0] * 24
+    # cheap night, dear evening: charge 2 h, sell 2 h
+    p = flat.copy(); p[3], p[4], p[17], p[18] = 10, 20, 150, 130
+    assert optimise_day(p) == pytest.approx(0.88 * 280 - 30)
+    # dear hours at the very start, cheap ones at the very end: it starts empty, so it cannot sell at the start, and
+    # energy bought at the end has no later hour to be sold in; the flat hours in between are not worth a cycle
+    p = flat.copy(); p[0], p[1], p[22], p[23] = 300, 300, 10, 10
+    assert optimise_day(p) == pytest.approx(0.0)
+    # two peaks: it cycles twice
+    p = flat.copy(); p[2], p[3], p[7], p[8], p[12], p[13], p[17], p[18] = 10, 10, 200, 200, 10, 10, 200, 200
+    assert optimise_day(p) == pytest.approx(2 * (0.88 * 400 - 20))
+    assert optimise_day(flat) == 0                       # nothing worth doing
+    da = pd.DataFrame({"startTime": pd.date_range("2026-12-18T00:00Z", periods=24, freq="h"), "price": flat})
+    assert arbitrage_revenue(da.iloc[:10]).isna().all()  # too few hours
 
 
 def test_bm_revenue_per_mw_of_battery_fleet():

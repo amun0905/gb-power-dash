@@ -158,6 +158,8 @@ def test_write_bm_summary_and_files(tmp_path):
         units = json.loads(f.read())["units"]
     assert units[0][0] == "T_SEAB-1" and units[0][3] == "Gas" and units[0][6] == 238    # most active first
     assert "_activity" not in out
+    bb = out["battery_bm"]                       # no battery units in this fixture: empty but well-formed
+    assert len(bb["top"]) == len(out["dates"]) and bb["fleetMW"] == 0
     with store.fs.open(f"{store.root}/web/bm/stack/2026-12-17.json") as f:
         assert json.loads(f.read())["periods"][0]["sp"] == 36
     json.dumps(out, allow_nan=False)

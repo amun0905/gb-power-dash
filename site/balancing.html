@@ -37,6 +37,7 @@
   .unitstats .l { font-size: 11.5px; color: var(--text-secondary); } .unitstats .v { font-size: 17px; font-weight: 650; }
   @media (max-width: 1100px) { .unitstats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   .unithead { font-size: 13px; color: var(--text-secondary); } .unithead b { color: var(--text-primary); font-size: 15px; }
+  .chart.short { height: 240px; }
   .chart.mw { height: 340px; } .chart.bo { height: 230px; }
   table.rank tr.pick { cursor: pointer; } table.rank tr.pick:hover td { background: var(--grid); }
   [data-card="unit"].show-table h3, [data-card="unit"].show-table #u-legend { display: none; }
@@ -122,6 +123,18 @@
       <p class="note">Offers = units paid to increase output (or reduce demand); bids = units paid to reduce output. Cashflow: positive = paid to units, negative = paid by units.
         Days are settlement days (UK time); today is incomplete.</p>
     </article>
+
+    <article class="card span-12" data-card="batbm">
+      <div class="card-head"><h2>What batteries earned in the BM</h2><span class="unit" id="batbm-unit">£ per MW per day</span>
+        <div class="controls"><span class="tools"><button data-toggle-table>Table</button></span></div>
+      </div>
+      <div class="legend" id="batbm-legend"></div>
+      <div class="chart short" id="c-batbm"></div><div class="table-wrap"></div>
+      <p class="note">Margin from accepted bids and offers per MW of battery capacity, with energy valued at the half-hour's market price (MIP, else day-ahead):
+        an offer earns its price above the market, a bid earns the market value of the energy the battery takes in, less the bid paid. Best quarter = the average of the
+        top 25% of battery units that day; fleet average = all battery BM units, including idle ones. Batteries are identified from unit names and codes.</p>
+    </article>
+
 
     <article class="card span-6">
       <div class="card-head"><h2>Most active units</h2><span class="unit" id="units-unit">last 7 days</span>
@@ -664,6 +677,28 @@
     BLIMIT = 40; drawBrowse();
   }
 
+  // ---------- battery BM earnings ----------
+  function drawBatBm() {
+    const b = S.battery_bm || {};
+    if (!b.top) return;
+    const n = S.dates.length - 1;                       // leave out today (incomplete)
+    const x = S.dates.slice(0, n), top = b.top.slice(0, n), fleet = b.fleet.slice(0, n);
+    const cT = css("--fuel-nuclear"), cF = css("--text-secondary");
+    document.getElementById("batbm-unit").textContent = `£ per MW per day · ${num(b.units)} battery units, ${num(b.fleetMW / 1000, 1)} GW`;
+    document.getElementById("batbm-legend").innerHTML = [[`Best quarter of batteries`, cT], ["Fleet average", cF]].map(([l, c]) =>
+      `<span><span class="sw" style="background:${c}"></span>${l}</span>`).join("");
+    charts.batbm.setOption({ animation: false, textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },
+      grid: { left: 52, right: 12, top: 10, bottom: 28 },
+      xAxis: { type: "category", data: x, boundaryGap: false, axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } },
+               axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true, formatter: fmtDay } },
+      yAxis: { type: "value", axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => "£" + v }, splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { trigger: "axis", transitionDuration: 0, confine: true, backgroundColor: css("--surface-1"), borderColor: css("--border"), textStyle: { color: css("--text-primary"), fontSize: 12 },
+                 formatter: (ps) => `<b>${fmtDay(x[ps[0].dataIndex])}</b><br>` + ps.filter((p) => p.value != null).map((p) => `${p.marker}${p.seriesName}: <b>${gbp(p.value)}</b>`).join("<br>") },
+      series: [["Best quarter of batteries", top, cT, 2.5], ["Fleet average", fleet, cF, 1.5]].map(([name, data, c, w]) => ({ name, type: "line", data, showSymbol: false,
+        lineStyle: { color: c, width: w }, itemStyle: { color: c } })) }, true);
+    setTable("batbm", ["Day", "Best quarter £/MW", "Fleet average £/MW"], x.map((d, i) => [fmtDay(d), gbp(top[i], 1), gbp(fleet[i], 1)]).reverse());
+  }
+
   // ---------- table view ----------
   const tables = {};
   function setTable(key, head, rows) {
@@ -707,7 +742,7 @@
     try {
       S = await getJson(`${BASE}summary.json`);
       document.getElementById("banner").style.display = "none";
-      drawKpis(); drawDaily(); drawTop();
+      drawKpis(); drawDaily(); drawTop(); drawBatBm();
       loadSetters().then(drawSetters).catch((e) => console.warn("price setters:", e));
       const atLatest = !DAY || DAY === S.stack_dates[S.stack_dates.length - 1];
       fillDays();
@@ -720,13 +755,14 @@
 
   charts.stack = echarts.init(document.getElementById("c-stack"));
   charts.daily = echarts.init(document.getElementById("c-daily"));
+  charts.batbm = echarts.init(document.getElementById("c-batbm"));
   charts.setter = echarts.init(document.getElementById("c-setter"));
   charts.setterHour = echarts.init(document.getElementById("c-setter-hour"));
   charts.unitMw = echarts.init(document.getElementById("c-unit-mw"));
   charts.unitBo = echarts.init(document.getElementById("c-unit-bo"));
   echarts.connect([charts.unitMw, charts.unitBo]);
   window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); drawSetters(); drawUnit(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); drawSetters(); drawUnit(); drawBatBm(); });
   load(true);
   setInterval(() => load(false), (cfg.REFRESH_MINUTES || 5) * 60e3);
 })();

@@ -19,11 +19,14 @@
   .split h3, .card h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
   @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
   .chart.tall { height: 380px; } .chart.short { height: 220px; }
-  .card.show-table h3, .card.show-table .legend { display: none; }
+  .card.show-table h3, .card.show-table .legend, .card.show-table details.method { display: none; }
   .legend .grp { color: var(--text-muted); font-size: 11.5px; margin-left: 6px; }
   .legend .gwrap { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
   .legend .gwrap:first-child .grp { margin-left: 0; }
   .legend .ln { display: inline-block; width: 16px; height: 0; border-top: 2px solid; margin-right: 6px; vertical-align: 3px; }
+  details.method { font-size: 12px; color: var(--text-secondary); margin: 2px 0 4px; }
+  details.method summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
+  details.method p { margin: 6px 0; color: var(--text-muted); font-size: 11.5px; }
   .kpi .value.text { font-size: 17px; line-height: 1.25; padding: 4px 0 2px; }
 </style>
 </head>
@@ -57,15 +60,19 @@
         <div><h3 id="rev-avg-title">Average over the range</h3><div class="chart tall" id="c-rev-avg"></div></div>
       </div>
       <div class="table-wrap"></div>
-      <p class="note"><b>Price signals</b> (solid lines) are what 1 MW would earn at the market's own prices if it did only that one thing all day, so they are
-        an upper bound and alternatives to each other, not a total. For the <b>ancillary services</b> (Dynamic Containment, Moderation and Regulation; Quick and Balancing Reserve)
-        that means winning both directions of every auction at the clearing price, before the cost of managing state of charge or any performance deductions; in practice
-        only a slice of the battery fleet can win (Dynamic Containment clears around 1–1.5 GW a direction). Dynamic Regulation prices are often negative: providers pay to hold it.
-        <b>Wholesale arbitrage</b> is one cycle a day on the GB day-ahead price, charging in the two cheapest hours and selling in the two dearest at 88% round-trip efficiency,
-        with perfect foresight. <b>Realised</b> (thick line): what the best quarter of battery BM units actually made from accepted bids and offers, per MW of each unit's
-        capacity, with energy valued at the half-hour's market price (an offer earns its price above the market; a bid earns the market value of the energy taken in, less the
-        bid paid). Hover for the fleet average. <b>Add-on</b> (dashed): the Capacity Market pays on top of any of the above: the T-4 clearing price for that delivery year times
-        the 2-hour storage de-rating factor, spread over the year. Ancillary services use EFA days (23:00–23:00 UK time).</p>
+      <p class="note">£ per MW per day, before costs. Each solid line is one way to use a battery on its own, so they are alternatives, not a total;
+        the dashed Capacity Market line is paid on top of any of them.</p>
+      <details class="method"><summary>How this is calculated</summary>
+        <p><b>Ancillary services</b> (Dynamic Containment, Moderation and Regulation; Quick and Balancing Reserve): the auction clearing price × hours, holding both
+          directions of the service around the clock. That assumes winning every auction, which only a slice of the battery fleet can do (Dynamic Containment clears around
+          1–1.5 GW a direction), and leaves out the cost of keeping the battery at the right state of charge and any performance deductions, so treat these as upper bounds.
+          Dynamic Regulation prices are often negative: providers pay to hold it and earn from the energy instead. Ancillary services run on EFA days (23:00–23:00 UK time).</p>
+        <p><b>Wholesale arbitrage</b>: the best hour-by-hour schedule on the GB day-ahead price, with perfect foresight. Each hour the battery charges 1 MWh, discharges
+          1 MWh or rests (never both); it holds at most 2 MWh, starts and ends the day empty (so it must buy before it sells), makes at most two full cycles, and loses 12% on
+          the way out (88% round trip).</p>
+        <p><b>Capacity Market</b>: the T-4 clearing price for that delivery year × the 2-hour storage de-rating factor, spread evenly over the year.</p>
+        <p>What batteries actually earned in the Balancing Mechanism is on the <a href="balancing.html">Balancing</a> tab.</p>
+      </details>
     </article>
 
     <article class="card span-12" data-card="svc">
@@ -154,15 +161,14 @@
     const avg30 = (s) => mean(lastN(st[s] || [], 30));
     const kind = (s) => (D.battery.kind || {})[s] || "signal";
     const best = D.battery.order.filter((s) => kind(s) === "signal").map((s) => [s, avg30(s)]).filter(([, v]) => v != null).sort((a, b) => b[1] - a[1])[0];
-    const BM = D.battery.order.find((s) => kind(s) === "realised");
-    const fleet30 = mean(lastN(D.battery.bmFleetAverage || [], 30));
+    const CM = D.battery.order.find((s) => kind(s) === "addon");
     const t4 = D.cm.auctions.filter((a) => a.type === "T-4" && a.price != null).pop();
     const tiles = [
       ["Best price signal, last 30 days", best ? best[0] : "–", "", best ? `${gbp(best[1])} per MW per day, upper bound` : "", true],
       ["Dynamic Containment", gbp(avg30("Dynamic Containment")), "/MW/day", "Average of the last 30 days"],
       ["Quick Reserve", gbp(avg30("Quick Reserve")), "/MW/day", "Average of the last 30 days"],
       ["Wholesale arbitrage", gbp(avg30("Wholesale arbitrage")), "/MW/day", "One day-ahead cycle a day"],
-      ["BM, top quarter of batteries", gbp(avg30(BM)), "/MW/day", D.battery.assumptions.bmFleetMW ? `Realised · fleet average ${gbp(fleet30)}` : "No battery BM data yet"],
+      ["Capacity Market (add-on)", gbp(avg30(CM)), "/MW/day", "2-hour battery, T-4 agreement"],
       ["Latest T-4 clearing price", t4 ? gbp(t4.price, 2) : "–", "/kW/yr", t4 ? `Delivery year ${t4.deliveryYear}` : ""],
     ];
     document.getElementById("kpis").innerHTML = tiles.map(([l, v, u, s, text]) =>
@@ -178,20 +184,17 @@
     const x = days.slice(i0);
     const series = order.map((s) => ({ name: s, data: rolling((st[s] || []).slice(0, end), SMOOTH).slice(i0) }));
     const kind = (s) => (D.battery.kind || {})[s] || "signal";
-    const groups = [["signal", "Price signals:"], ["realised", "Realised:"], ["addon", "Add-on:"]];
+    const groups = [["signal", "Price signals:"], ["addon", "Add-on:"]];
     document.getElementById("rev-legend").innerHTML = groups.map(([k, lbl]) => {
       const items = order.filter((s) => kind(s) === k);
       return items.length ? `<span class="gwrap"><span class="grp">${lbl}</span>` + items.map((s) =>
-        `<button aria-pressed="${!hidden.has(s)}" data-s="${s}"><span class="ln" style="border-top-color:${streamColor(s)};border-top-style:${k === "addon" ? "dashed" : "solid"};border-top-width:${k === "realised" ? 3 : 2}px"></span>${s}</button>`).join("") + "</span>" : "";
+        `<button aria-pressed="${!hidden.has(s)}" data-s="${s}"><span class="ln" style="border-top-color:${streamColor(s)};border-top-style:${k === "addon" ? "dashed" : "solid"};border-top-width:2px"></span>${s}</button>`).join("") + "</span>" : "";
     }).join("");
-    const fleet = rolling((D.battery.bmFleetAverage || []).slice(0, end), SMOOTH).slice(i0);
     charts.rev.setOption({ ...base(), grid: { left: 52, right: 12, top: 10, bottom: 28 }, xAxis: axisCat(x), yAxis: axisVal((v) => "£" + v),
       tooltip: { ...tipBox(), trigger: "axis", formatter: (ps) => `<b>${fmtDay(x[ps[0].dataIndex])}</b>${SMOOTH > 1 ? ` <span style="color:${css("--text-muted")}">(${SMOOTH}-day avg)</span>` : ""}<br>` +
-        ps.filter((p) => p.value != null).sort((a, b) => b.value - a.value).map((p) => `${p.marker}${p.seriesName}: <b>${gbp(p.value)}</b>` +
-          (kind(p.seriesName) === "realised" && fleet[p.dataIndex] != null ? ` <span style="color:${css("--text-muted")}">(fleet average ${gbp(fleet[p.dataIndex])})</span>` : "")).join("<br>") },
+        ps.filter((p) => p.value != null).sort((a, b) => b.value - a.value).map((p) => `${p.marker}${p.seriesName}: <b>${gbp(p.value)}</b>`).join("<br>") },
       series: series.filter((s) => !hidden.has(s.name)).map((s) => ({ name: s.name, type: "line", data: s.data, showSymbol: false, connectNulls: false,
-        z: kind(s.name) === "realised" ? 4 : 2,
-        lineStyle: { width: kind(s.name) === "realised" ? 3 : 2, type: kind(s.name) === "addon" ? "dashed" : "solid", color: streamColor(s.name) },
+        lineStyle: { width: 2, type: kind(s.name) === "addon" ? "dashed" : "solid", color: streamColor(s.name) },
         itemStyle: { color: streamColor(s.name) } })) }, true);
 
     const av = (s) => [s, mean((st[s] || []).slice(i0, end))];
@@ -202,13 +205,13 @@
       xAxis: { type: "value", axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => "£" + v }, splitLine: { lineStyle: { color: css("--grid") } } },
       yAxis: { type: "category", inverse: true, data: avgs.map((a) => a[0]), axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } }, axisLabel: { color: css("--text-secondary"), fontSize: 12 } },
       tooltip: { ...tipBox(), trigger: "item", formatter: (p) => `<b>${p.name}</b><br>${gbp(p.value)} per MW per day<br>≈ ${gbp(p.value * 365 / 1000, 1)}k per MW per year<br>` +
-        `<span style="color:${css("--text-muted")}">${{ signal: "Price signal: upper bound for this one use", realised: "What the best quarter of batteries actually made", addon: "Paid on top of any other use" }[kind(p.name)]}</span>` },
+        `<span style="color:${css("--text-muted")}">${{ signal: "Price signal: upper bound for this one use", addon: "Paid on top of any other use" }[kind(p.name)]}</span>` },
       series: [{ type: "bar", barWidth: 14, data: avgs.map(([s, v]) => ({ value: Math.round(v * 10) / 10, itemStyle: { color: streamColor(s),
           opacity: kind(s) === "addon" ? 0.55 : 1, borderRadius: v >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] } })),
         label: { show: true, position: "right", color: css("--text-secondary"), fontSize: 11.5,
-          formatter: (p) => (kind(p.name) === "addon" ? "+" : "") + gbp(p.value) + (kind(p.name) === "realised" ? " realised" : "") } }] }, true);
+          formatter: (p) => (kind(p.name) === "addon" ? "+" : "") + gbp(p.value) } }] }, true);
 
-    setTable("rev", ["Day", ...order, "BM fleet average"], x.map((d, k) => [fmtDay(d), ...series.map((s) => gbp(s.data[k], 1)), gbp(fleet[k], 1)]).reverse());
+    setTable("rev", ["Day", ...order], x.map((d, k) => [fmtDay(d), ...series.map((s) => gbp(s.data[k], 1))]).reverse());
   }
 
   // ---------- ancillary services ----------
