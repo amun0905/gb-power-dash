@@ -102,9 +102,10 @@ def main(argv=None) -> int:
         from .export import write_overview
         from .export_prices import write_prices
         from .export_bm import write_bm
+        from .export_flex import write_flex
         from .export_strategies import write_strategies
         for name, fn in (("overview", write_overview), ("prices", write_prices), ("strategies", write_strategies),
-                         ("balancing", write_bm)):
+                         ("balancing", write_bm), ("flexibility", write_flex)):
             try:
                 fn(store, registry)
             except Exception:

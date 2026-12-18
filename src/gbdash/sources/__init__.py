@@ -20,6 +20,9 @@ def get_client(source: str):
     if source == "neso":
         from .neso import NesoClient
         return NesoClient()
+    if source == "neso_sql":
+        from .neso_sql import NesoSqlClient
+        return NesoSqlClient()
     if source == "ecb":
         from .ecb import EcbClient
         return EcbClient()
@@ -38,6 +41,7 @@ ATTRIBUTIONS = {
     "elexon_bm": "Contains BMRS data © Elexon Limited copyright and database right",
     "entsoe": "Day-ahead prices: ENTSO-E Transparency Platform",
     "neso": "GB day-ahead (N2EX) prices: NESO Data Portal, NESO Open Data Licence",
+    "neso_sql": "Ancillary-service auctions and Capacity Market Register: NESO Data Portal, NESO Open Data Licence",
     "ecb": "EUR/GBP reference rate: European Central Bank",
 }
 

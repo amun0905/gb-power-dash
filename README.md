@@ -134,3 +134,20 @@ A static page (`site/index.html` with ECharts) that reads `web/overview.json` fr
 - **Hosting:** GitHub Pages via `.github/workflows/pages.yml`. One-off setup: *Settings → Pages → Source: GitHub Actions*.
 - **Local preview:** run `gbdash update`, then `gbdash export`, then `python -m http.server 8000` from the repo root, and open
   `http://localhost:8000/site/?data=/data/web/overview.json`.
+
+## Flexibility & capacity tab
+
+`site/flexibility.html` reads `web/flex/summary.json`, written by `gbdash export` (`src/gbdash/export_flex.py`).
+
+* **Ancillary-service auctions** (`as_auctions`): NESO's Enduring Auction Capability results -- Dynamic Containment,
+  Moderation and Regulation, Quick, Slow and Balancing Reserve -- cleared MW and clearing price per product and delivery
+  window. Read through the NESO Data Portal SQL API (`sources/neso_sql.py`); the current financial year and the yearly
+  archives are separate resources, found by name each run.
+* **Capacity Market** (`cm_auctions`, `cm_capacity`): auction clearing prices, target and awarded MW, storage de-rating
+  factors, and capacity obligations won by fuel, from NESO's Capacity Market Register. Both tables are small and re-read
+  whole on every update.
+* **Battery revenue comparison**: £ per MW per day for a 1 MW / 2 MWh battery doing one thing all day. The method for each
+  stream is in the docstring of `export_flex.py` and in the note under the chart.
+
+History: run the backfill workflow once with datasets `as_auctions` and a start of `2024-01-01`. The Capacity Market
+tables need no backfill.

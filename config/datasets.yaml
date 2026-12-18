@@ -248,3 +248,73 @@ datasets:
       leadPartyName: str
       bmUnitType: str
       totalCashflow: float
+
+  # ---------------------------------------------------------------- flexibility & capacity (NESO Data Portal)
+
+  as_auctions:
+    description: Ancillary-service day-ahead auction results (EAC) per product and delivery window -- cleared MW and clearing price £/MW/h
+    source: neso_sql
+    query: window
+    path: ""
+    time_column: startTime
+    keys: [startTime, product]
+    chunk_days: 31
+    lookback_days: 2
+    horizon_days: 2            # tomorrow's auction is published around 14:00 UK
+    start: "2024-01-01"
+    max_staleness_hours: 48
+    options:
+      kind: eac
+    columns:
+      startTime: datetime
+      endTime: datetime
+      product: str
+      service: str
+      volume: float
+      price: float
+      auctionId: float
+
+  cm_auctions:
+    description: Capacity Market auctions -- clearing price £/kW/yr, target and awarded MW, storage de-rating factors
+    source: neso_sql
+    query: window
+    path: ""
+    time_column: startTime     # 1 October of the delivery year
+    keys: [auction]
+    lookback_days: 0
+    start: "2016-01-01"
+    max_staleness_hours: 100000   # whole table re-read each run; time is the delivery year, so never "stale"
+    options:
+      kind: cm_auctions
+    columns:
+      startTime: datetime
+      auction: str
+      auctionType: str
+      deliveryYear: str
+      clearingPrice: float
+      targetMW: float
+      awardedMW: float
+      derate1h: float
+      derate2h: float
+      derate4h: float
+
+  cm_capacity:
+    description: Capacity Market obligations awarded per auction and primary fuel type (MW, from the CM Register)
+    source: neso_sql
+    query: window
+    path: ""
+    time_column: startTime
+    keys: [auction, fuel]
+    lookback_days: 0
+    start: "2016-01-01"
+    max_staleness_hours: 100000
+    options:
+      kind: cm_capacity
+      replace_groups: [auction]
+    columns:
+      startTime: datetime
+      auction: str
+      fuel: str
+      obligationMW: float
+      units: float
+

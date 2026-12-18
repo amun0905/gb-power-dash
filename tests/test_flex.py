@@ -1,0 +1,165 @@
+"""Flexibility & capacity tab: NESO SQL client and the battery revenue maths.
+Fixture rows follow NESO's real field names and values (EAC results for the 19 Dec 2026 EFA day,
+Capacity Market static data and de-rating factors)."""
+import json
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
+
+import pandas as pd
+import pytest
+import responses
+
+from gbdash.export_flex import (arbitrage_revenue, bm_revenue, cm_revenue, service_revenue, write_flex)
+from gbdash.registry import load_registry
+from gbdash.sources.neso_sql import API, NesoSqlClient, parse_auction_name
+from gbdash.storage import Store
+from gbdash.transform import normalise
+
+REG = load_registry()
+UTC = timezone.utc
+
+DC_PRICES = {"DCH": [0.05, 4.0, 2.94, 1.0, 0.73, 0.2], "DCL": [1.5, 0.8, 0.6, 2.0, 3.1, 1.2]}
+BLOCKS = ["2026-12-18T23:00:00", "2026-12-19T03:00:00", "2026-12-19T07:00:00", "2026-12-19T11:00:00",
+          "2026-12-19T15:00:00", "2026-12-19T19:00:00", "2026-12-19T23:00:00"]
+
+
+def eac_rows():
+    rows = []
+    for p, prices in DC_PRICES.items():
+        for i, price in enumerate(prices):
+            rows.append({"deliveryStart": BLOCKS[i], "deliveryEnd": BLOCKS[i + 1], "auctionProduct": p,
+                         "serviceType": "Response", "clearedVolume": "1342", "clearingPrice": str(price), "auctionID": 3076})
+    return rows
+
+
+def sql_of(call) -> str:
+    return parse_qs(urlparse(call.request.url).query)["sql"][0]
+
+
+def add_package(package, resources):
+    responses.add(responses.GET, f"{API}/package_show", match=[responses.matchers.query_param_matcher({"id": package})],
+                  json={"success": True, "result": {"resources": resources}})
+
+
+def test_parse_auction_name():
+    assert parse_auction_name("2029-30 (T-4) Four Year Ahead Capacity Auction") == (
+        pd.Timestamp("2029-10-01", tz="UTC"), "T-4", "2029/30")
+    assert parse_auction_name("rubbish") == (None, None, None)
+
+
+@responses.activate
+def test_eac_queries_every_summary_resource_but_not_the_daily_copy():
+    add_package("eac-auction-results", [
+        {"id": "cur", "name": "NESO Response-Reserve Results Summary", "datastore_active": True},
+        {"id": "fy25", "name": "NESO Response-Reserve Results Summary FY2025 (Archive)", "datastore_active": True},
+        {"id": "daily", "name": "NESO Response-Reserve Daily Results Summary", "datastore_active": True},
+        {"id": "units", "name": "NESO Response-Reserve Results By Unit", "datastore_active": True},
+    ])
+    responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": eac_rows()}})
+    responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": []}})
+    frames = list(NesoSqlClient().fetch(REG["as_auctions"], datetime(2026, 12, 18, tzinfo=UTC), datetime(2026, 12, 21, tzinfo=UTC)))
+    sqls = [sql_of(c) for c in responses.calls if "datastore_search_sql" in c.request.url]
+    assert len(sqls) == 2 and '"cur"' in sqls[0] and '"fy25"' in sqls[1]
+    assert "'2026-12-18T00:00:00'" in sqls[0] and "'2026-12-21T00:00:00'" in sqls[0]
+    df = normalise(frames[0], REG["as_auctions"])
+    assert len(df) == 12 and df.startTime.min() == pd.Timestamp("2026-12-18T23:00Z")      # times are UTC
+    assert df.loc[(df["product"] == "DCH") & (df.startTime == pd.Timestamp("2026-12-19T03:00Z")), "price"].item() == 4.0
+
+
+@responses.activate
+def test_cm_auctions_join_storage_derating():
+    add_package("capacity-market-register", [
+        {"id": "static", "name": "Capacity Market Auction Static Data", "datastore_active": True},
+        {"id": "der", "name": "Capacity Market De-Rating Factors", "datastore_active": True},
+    ])
+    responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": [
+        {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "p": "27.1", "t": "39400", "v": "40108.608"},
+        {"a": "2030-31 (T-4) Four Year Ahead Capacity Auction", "p": None, "t": None, "v": None}]}})
+    responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": [
+        {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "c": "Storage (Duration 2h)", "d": "0.2231"},
+        {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "c": "Storage (Duration 4h)", "d": "0.4461"}]}})
+    df = normalise(next(NesoSqlClient().fetch(REG["cm_auctions"], None, None)), REG["cm_auctions"])
+    r = df.set_index("auction").loc["2029-30 (T-4) Four Year Ahead Capacity Auction"]
+    assert r.clearingPrice == 27.1 and r.derate2h == 0.2231 and pd.isna(r.derate1h) and r.auctionType == "T-4"
+    assert r.startTime == pd.Timestamp("2029-10-01", tz="UTC") and len(df) == 2
+
+
+@responses.activate
+def test_cm_capacity_uses_awarded_obligation_by_fuel():
+    add_package("capacity-market-register", [
+        {"id": "cmu-hist", "name": "Capacity Market Unit (CMU) History", "datastore_active": True},
+        {"id": "cmu", "name": "Capacity Market Unit (CMU)", "datastore_active": True}])
+    responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": [
+        {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "f": "Gas", "mw": "11112.028", "n": "175"},
+        {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "f": None, "mw": "50", "n": "3"}]}})
+    df = normalise(next(NesoSqlClient().fetch(REG["cm_capacity"], None, None)), REG["cm_capacity"])
+    assert '"cmu"' in sql_of(responses.calls[-1]) and "Awarded\" = 'Yes'" in sql_of(responses.calls[-1])
+    assert sorted(df.fuel) == ["Gas", "Not stated"] and df.obligationMW.sum() == pytest.approx(11162.028)
+
+
+def _auctions_df(rows):
+    df = pd.DataFrame(rows)
+    return pd.DataFrame({"startTime": pd.to_datetime(df.deliveryStart, utc=True), "endTime": pd.to_datetime(df.deliveryEnd, utc=True),
+                         "product": df.auctionProduct, "volume": df.clearedVolume.astype(float), "price": df.clearingPrice.astype(float)})
+
+
+def test_service_revenue_full_efa_day_only():
+    a = _auctions_df(eac_rows())
+    rev = service_revenue(a)
+    # the block from 23:00 on 18 Dec belongs to the EFA day 19 Dec
+    assert list(rev.index) == ["2026-12-19"]
+    assert rev.loc["2026-12-19", "Dynamic Containment"] == pytest.approx(4 * (sum(DC_PRICES["DCH"]) + sum(DC_PRICES["DCL"])))
+    # a missing block makes the day incomplete, so it is left out rather than under-counted
+    assert service_revenue(a.iloc[1:]).empty
+
+
+def test_arbitrage_one_cycle_two_hours():
+    prices = [50.0] * 24
+    prices[3], prices[4], prices[17], prices[18] = 10, 20, 150, 130
+    da = pd.DataFrame({"startTime": pd.date_range("2026-12-18T00:00Z", periods=24, freq="h"), "price": prices})
+    assert arbitrage_revenue(da).loc["2026-12-18"] == pytest.approx(0.88 * 280 - 30)
+    flat = da.assign(price=50.0)
+    assert arbitrage_revenue(flat).loc["2026-12-18"] == 0      # never negative: the battery would just not cycle
+    assert arbitrage_revenue(da.iloc[:10]).isna().all()          # too few hours
+
+
+def test_bm_revenue_per_mw_of_battery_fleet():
+    units = pd.DataFrame({"elexonBmUnit": ["T_PINFB-1", "E_ARNKB-2", "T_SEAB-1"], "fuelType": [None, None, "CCGT"],
+                          "bmUnitType": ["T", "E", "T"], "bmUnitName": ["", "Hutton Battery Storage", "Saltend"],
+                          "leadPartyName": ["Zenobe", "Flexitricity", "Triton"], "generationCapacity": ["60", "40", "400"]})
+    cash = pd.DataFrame({"startTime": pd.to_datetime(["2026-12-17T10:00Z", "2026-12-17T11:00Z", "2026-12-17T12:00Z", "2026-12-18T12:00Z"]),
+                         "bmUnit": ["T_PINFB-1", "E_ARNKB-2", "T_SEAB-1", "T_SEAB-1"], "totalCashflow": [3000.0, -500.0, 99999.0, 5.0]})
+    per_mw, mw, n = bm_revenue(cash, units)
+    assert mw == 100 and n == 2
+    assert per_mw.loc["2026-12-17"] == pytest.approx(25.0) and per_mw.loc["2026-12-18"] == 0
+
+
+def test_cm_revenue_uses_t4_for_the_delivery_year():
+    cm = pd.DataFrame({"startTime": pd.to_datetime(["2026-10-01", "2025-10-01", "2026-10-01"], utc=True),
+                       "auctionType": ["T-4", "T-4", "T-1"], "clearingPrice": [63.0, 30.59, 5.0], "derate2h": [0.2231, 0.2, 0.3]})
+    s = cm_revenue(cm, ["2026-09-30", "2026-10-01"])
+    assert s.loc["2026-09-30"] == pytest.approx(30.59 * 1000 * 0.2 / 365)
+    assert s.loc["2026-10-01"] == pytest.approx(63 * 1000 * 0.2231 / 365)
+
+
+def test_write_flex_end_to_end(tmp_path):
+    store = Store(str(tmp_path))
+    a = _auctions_df(eac_rows()).assign(service="Response", auctionId=3076.0)
+    store.upsert(REG["as_auctions"], normalise(a, REG["as_auctions"]))
+    store.upsert(REG["cm_auctions"], normalise(pd.DataFrame([{
+        "startTime": "2026-10-01T00:00Z", "auction": "2026-27 (T-4) Four Year Ahead Capacity Auction", "auctionType": "T-4",
+        "deliveryYear": "2026/27", "clearingPrice": 63.0, "targetMW": 43900, "awardedMW": 43000.955, "derate2h": 0.2231}]), REG["cm_auctions"]))
+    store.upsert(REG["cm_capacity"], normalise(pd.DataFrame([
+        {"startTime": "2026-10-01T00:00Z", "auction": "2026-27 (T-4) Four Year Ahead Capacity Auction", "fuel": f, "obligationMW": mw, "units": 1}
+        for f, mw in [("Gas", 20000.0), ("Storage - Battery", 3000.0), ("Hydro", 500.0), ("Onshore Wind", 100.0)]]), REG["cm_capacity"]))
+    out = write_flex(store, REG, now=datetime(2026, 12, 19, 12, tzinfo=UTC))
+    with store.fs.open(f"{store.root}/web/flex/summary.json") as f:
+        saved = json.loads(f.read())
+    assert saved["days"] == ["2026-12-19"]
+    assert saved["battery"]["streams"]["Dynamic Containment"] == [pytest.approx(4 * 18.12, abs=0.05)]
+    assert saved["battery"]["streams"]["Capacity Market"] == [pytest.approx(63 * 1000 * 0.2231 / 365, abs=0.05)]
+    assert saved["battery"]["streams"]["Wholesale arbitrage"] == [None]
+    au = saved["cm"]["auctions"][0]
+    assert au["mixMW"] == {"Gas": 20000, "Battery": 3000, "Renewables & waste": 600} and au["derate"]["2h"] == 0.2231
+    assert saved["services"]["daily"]["DCH"]["price"] == [pytest.approx(sum(DC_PRICES["DCH"]) / 6, abs=0.01)]
+    assert out["services"]["latestDeliveryDay"] == "2026-12-19"

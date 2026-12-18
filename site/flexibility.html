@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GB Power Market · Flexibility &amp; capacity</title>
+<link rel="icon" href="data:,">
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<link rel="stylesheet" href="style.css">
+<style>
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 2px; font-size: 12px; color: var(--text-secondary); }
+  .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .legend button { font: inherit; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; }
+  .legend button[aria-pressed="false"] { opacity: .35; }
+  .card-head .seg button { padding: 3px 10px; font-size: 12px; }
+  .split { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
+  .split h3, .card h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  .chart.tall { height: 380px; } .chart.short { height: 220px; }
+  .card.show-table h3, .card.show-table .legend { display: none; }
+  .kpi .value.text { font-size: 17px; line-height: 1.25; padding: 4px 0 2px; }
+</style>
+</head>
+<body>
+<div class="banner" id="banner" role="alert"></div>
+<header>
+  <h1>GB Power Market</h1>
+  <nav class="tabs" aria-label="Pages"><a href="./">Overview</a><a href="prices.html">Prices</a><a href="strategies.html">Strategies</a><a href="balancing.html">Balancing</a><a href="flexibility.html" aria-current="page">Flexibility</a><a href="guide.html">Guide</a></nav>
+  <span class="meta" id="meta">Loading…</span>
+</header>
+
+<main>
+  <section class="kpis" id="kpis" aria-label="Headline figures, average of the last 30 days"></section>
+
+  <section class="grid">
+    <article class="card span-12" data-card="rev">
+      <div class="card-head"><h2>What could a battery earn?</h2><span class="unit">£ per MW per day, 1 MW / 2 MWh battery doing one thing all day</span>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Smoothing" id="smooth">
+            <button data-s="1">Daily</button><button data-s="7" aria-pressed="true">7-day avg</button><button data-s="30">30-day avg</button>
+          </div>
+          <div class="seg" role="group" aria-label="Range" id="rrange">
+            <button data-r="90">90d</button><button data-r="365" aria-pressed="true">1y</button><button data-r="all">All</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="legend" id="rev-legend"></div>
+      <div class="split">
+        <div><h3>Over time</h3><div class="chart tall" id="c-rev"></div></div>
+        <div><h3 id="rev-avg-title">Average over the range</h3><div class="chart tall" id="c-rev-avg"></div></div>
+      </div>
+      <div class="table-wrap"></div>
+      <p class="note">Each line is one way to use the battery on its own, so they are alternatives, not a total (a real battery mixes them and
+        some can be stacked). <b>Ancillary services</b> (Dynamic Containment, Moderation and Regulation; Quick and Balancing Reserve): holding both directions of
+        the service around the clock at the auction clearing price, before any energy costs; Dynamic Regulation prices are often negative, meaning providers pay to hold it.
+        <b>Wholesale arbitrage</b>: one cycle a day on the GB day-ahead price, charging in the two cheapest hours and selling in the two dearest at 88% round-trip efficiency, with perfect foresight.
+        <b>Balancing Mechanism</b>: what battery BM units were actually paid (net offers and bids), per MW of their combined capacity, so it is a fleet average including idle units.
+        <b>Capacity Market</b>: the T-4 clearing price for that delivery year times the 2-hour storage de-rating factor, spread evenly over the year.
+        Ancillary services use EFA days (23:00–23:00 UK time).</p>
+    </article>
+
+    <article class="card span-12" data-card="svc">
+      <div class="card-head"><h2>Ancillary-service auctions</h2><span class="unit" id="svc-unit">daily averages</span>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Service" id="svc"></div>
+          <div class="seg" role="group" aria-label="Range" id="srange">
+            <button data-r="90" aria-pressed="true">90d</button><button data-r="365">1y</button><button data-r="all">All</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="legend" id="svc-legend"></div>
+      <div class="split">
+        <div><h3>Clearing price (£/MW/h)</h3><div class="chart" id="c-svc-price"></div></div>
+        <div><h3>Cleared volume (MW)</h3><div class="chart" id="c-svc-vol"></div></div>
+      </div>
+      <div class="table-wrap"></div>
+      <p class="note" id="svc-note"></p>
+    </article>
+
+    <article class="card span-12" data-card="cm">
+      <div class="card-head"><h2>Capacity Market auctions</h2><span class="unit">by delivery year (October to September)</span>
+        <div class="controls"><span class="tools"><button data-toggle-table>Table</button></span></div>
+      </div>
+      <div class="split">
+        <div><h3>Clearing price (£/kW/year)</h3><div class="legend" id="cm-price-legend"></div><div class="chart" id="c-cm-price"></div></div>
+        <div><h3>Capacity won in each four-year-ahead (T-4) auction (GW)</h3><div class="legend" id="cm-mix-legend"></div><div class="chart" id="c-cm-mix"></div></div>
+      </div>
+      <div class="table-wrap"></div>
+      <p class="note">The Capacity Market pays for being available at times of system stress, as £/kW/year of de-rated capacity. Most capacity is bought four years
+        ahead (T-4) and topped up a year ahead (T-1). Capacity won is the auction's capacity obligation as recorded in NESO's Capacity Market Register, grouped by primary fuel;
+        "Not stated" covers older applications that did not have to give one. Auctions not yet held are listed in the table without a price.</p>
+    </article>
+  </section>
+</main>
+<footer id="footer"></footer>
+
+<script>
+(() => {
+  const cfg = window.GBDASH_CONFIG || {};
+  const params = new URLSearchParams(location.search);
+  const URL_ = params.get("flex") || cfg.FLEX_URL || (cfg.DATA_URL || "").replace(/overview\.json.*$/, "") + "flex/summary.json";
+  const TZ = "Europe/London";
+  // categorical slots in the validated order used across the site
+  const SLOTS = ["--fuel-gas", "--fuel-wind", "--fuel-ps", "--fuel-other", "--fuel-imports", "--fuel-biomass", "--fuel-nuclear", "--fuel-hydro"];
+  const SERVICES = [["Dynamic Containment", "DC", ["DCH", "DCL"]], ["Dynamic Moderation", "DM", ["DMH", "DML"]], ["Dynamic Regulation", "DR", ["DRH", "DRL"]],
+                    ["Quick Reserve", "QR", ["PQR", "NQR"]], ["Slow Reserve", "SR", ["PSR", "NSR"]], ["Balancing Reserve", "BR", ["PBR", "NBR"]]];
+
+  let D = null, SMOOTH = 7, RRANGE = "365", SVC = "Dynamic Containment", SRANGE = "90";
+  const hidden = new Set();
+  const charts = {};
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const num = (v, d = 0) => v == null || Number.isNaN(v) ? "–" : Number(v).toLocaleString("en-GB", { minimumFractionDigits: d, maximumFractionDigits: d });
+  const gbp = (v, d = 0) => v == null || Number.isNaN(v) ? "–" : (v < 0 ? "−£" : "£") + num(Math.abs(v), d);
+  const fmtDay = (d) => new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(d + "T12:00Z"));
+  const fmtShort = (d) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(d + "T12:00Z"));
+  const streamColor = (s) => css(SLOTS[D.battery.order.indexOf(s)] || "--non-bm");
+  const base = () => ({ animation: false, textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") } });
+  const tipBox = () => ({ transitionDuration: 0, confine: true, backgroundColor: css("--surface-1"), borderColor: css("--border"), textStyle: { color: css("--text-primary"), fontSize: 12 } });
+  const axisCat = (data) => ({ type: "category", data, boundaryGap: false, axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } },
+                                axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true, formatter: fmtShort } });
+  const axisVal = (fmt) => ({ type: "value", scale: true, axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: fmt }, splitLine: { lineStyle: { color: css("--grid") } } });
+
+  async function getJson(url) {
+    const res = await fetch(`${url}${url.includes("?") ? "&" : "?"}t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return res.json();
+  }
+  const mean = (a) => { const v = a.filter((x) => x != null); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+  function rolling(a, w) {
+    if (w <= 1) return a.slice();
+    return a.map((_, i) => { const win = a.slice(Math.max(0, i - w + 1), i + 1), v = win.filter((x) => x != null);
+      return a[i] == null || v.length < Math.ceil(w / 2) ? null : v.reduce((s, x) => s + x, 0) / v.length; });
+  }
+  function rangeIdx(days, r) {
+    if (r === "all") return 0;
+    // ranges end at the last day that has any battery figure, not at tomorrow's auction-only day
+    return Math.max(0, days.length - (+r));
+  }
+  const lastN = (a, n) => { const idx = []; for (let i = a.length - 1; i >= 0 && idx.length < n; i--) if (a[i] != null) idx.push(a[i]); return idx; };
+
+  // ---------- KPIs ----------
+  function drawKpis() {
+    const st = D.battery.streams;
+    const avg30 = (s) => mean(lastN(st[s] || [], 30));
+    const best = D.battery.order.map((s) => [s, avg30(s)]).filter(([, v]) => v != null).sort((a, b) => b[1] - a[1])[0];
+    const t4 = D.cm.auctions.filter((a) => a.type === "T-4" && a.price != null).pop();
+    const tiles = [
+      ["Best single use, last 30 days", best ? best[0] : "–", "", best ? `${gbp(best[1])} per MW per day` : "", true],
+      ["Dynamic Containment", gbp(avg30("Dynamic Containment")), "/MW/day", "Average of the last 30 days"],
+      ["Quick Reserve", gbp(avg30("Quick Reserve")), "/MW/day", "Average of the last 30 days"],
+      ["Wholesale arbitrage", gbp(avg30("Wholesale arbitrage")), "/MW/day", "One day-ahead cycle a day"],
+      ["Balancing Mechanism", gbp(avg30("Balancing Mechanism")), "/MW/day", D.battery.assumptions.bmFleetMW ? `Battery fleet average (${num(D.battery.assumptions.bmFleetMW / 1000, 1)} GW)` : "No battery BM data yet"],
+      ["Latest T-4 clearing price", t4 ? gbp(t4.price, 2) : "–", "/kW/yr", t4 ? `Delivery year ${t4.deliveryYear}` : ""],
+    ];
+    document.getElementById("kpis").innerHTML = tiles.map(([l, v, u, s, text]) =>
+      `<div class="kpi"><div class="label">${l}</div><div class="value${text ? " text" : ""}">${v}<small>${u}</small></div><div class="sub">${s}</div></div>`).join("");
+  }
+
+  // ---------- battery revenue ----------
+  function drawRev() {
+    const order = D.battery.order, st = D.battery.streams;
+    // last day with any battery figure (tomorrow only has auction results)
+    let end = D.days.length; while (end > 0 && order.every((s) => (st[s] || [])[end - 1] == null)) end--;
+    const days = D.days.slice(0, end), i0 = rangeIdx(days, RRANGE);
+    const x = days.slice(i0);
+    const series = order.map((s) => ({ name: s, data: rolling((st[s] || []).slice(0, end), SMOOTH).slice(i0) }));
+    document.getElementById("rev-legend").innerHTML = order.map((s) =>
+      `<button aria-pressed="${!hidden.has(s)}" data-s="${s}"><span class="sw" style="background:${streamColor(s)}"></span>${s}</button>`).join("");
+    charts.rev.setOption({ ...base(), grid: { left: 52, right: 12, top: 10, bottom: 28 }, xAxis: axisCat(x), yAxis: axisVal((v) => "£" + v),
+      tooltip: { ...tipBox(), trigger: "axis", formatter: (ps) => `<b>${fmtDay(x[ps[0].dataIndex])}</b>${SMOOTH > 1 ? ` <span style="color:${css("--text-muted")}">(${SMOOTH}-day avg)</span>` : ""}<br>` +
+        ps.filter((p) => p.value != null).sort((a, b) => b.value - a.value).map((p) => `${p.marker}${p.seriesName}: <b>${gbp(p.value)}</b>`).join("<br>") },
+      series: series.filter((s) => !hidden.has(s.name)).map((s) => ({ name: s.name, type: "line", data: s.data, showSymbol: false, connectNulls: false,
+        lineStyle: { width: 2, color: streamColor(s.name) }, itemStyle: { color: streamColor(s.name) } })) }, true);
+
+    const avgs = order.map((s) => [s, mean((st[s] || []).slice(i0, end))]).filter(([, v]) => v != null).sort((a, b) => a[1] - b[1]);
+    document.getElementById("rev-avg-title").textContent = `Average over the range (${fmtShort(x[0])} ${x[0].slice(0, 4)} – ${fmtShort(x[x.length - 1])} ${x[x.length - 1].slice(0, 4)})`;
+    charts.revAvg.setOption({ ...base(), grid: { left: 150, right: 64, top: 6, bottom: 24 },
+      xAxis: { type: "value", axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => "£" + v }, splitLine: { lineStyle: { color: css("--grid") } } },
+      yAxis: { type: "category", data: avgs.map((a) => a[0]), axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } }, axisLabel: { color: css("--text-secondary"), fontSize: 12 } },
+      tooltip: { ...tipBox(), trigger: "item", formatter: (p) => `<b>${p.name}</b><br>${gbp(p.value)} per MW per day<br>≈ ${gbp(p.value * 365 / 1000, 1)}k per MW per year` },
+      series: [{ type: "bar", barWidth: 14, data: avgs.map(([s, v]) => ({ value: Math.round(v * 10) / 10, itemStyle: { color: streamColor(s), borderRadius: v >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] } })),
+        label: { show: true, position: "right", color: css("--text-secondary"), fontSize: 11.5, formatter: (p) => gbp(p.value) } }] }, true);
+
+    setTable("rev", ["Day", ...order], x.map((d, k) => [fmtDay(d), ...series.map((s) => gbp(s.data[k], 1))]).reverse());
+  }
+
+  // ---------- ancillary services ----------
+  function drawSvc() {
+    const [name, short, prods] = SERVICES.find((s) => s[0] === SVC);
+    const daily = D.services.daily, dirs = prods.filter((p) => daily[p]);
+    let end = D.days.length; while (end > 0 && dirs.every((p) => daily[p].price[end - 1] == null)) end--;
+    let start = 0; while (start < end && dirs.every((p) => daily[p].price[start] == null)) start++;
+    const i0 = Math.max(start, SRANGE === "all" ? 0 : end - (+SRANGE));
+    const x = D.days.slice(i0, end);
+    const colors = [css("--accent"), css("--price-sys")];
+    const label = (p) => `${short} ${D.services.products[p].direction}`;
+    document.getElementById("svc-legend").innerHTML = dirs.map((p, k) => `<span><span class="sw" style="background:${colors[k]}"></span>${label(p)} (${p})</span>`).join("");
+    document.getElementById("svc-unit").textContent = `${name} · daily averages · latest auction covers ${D.services.latestDeliveryDay ? fmtDay(D.services.latestDeliveryDay) : "–"}`;
+    const mk = (field, fmt, d) => ({ ...base(), grid: { left: 52, right: 12, top: 10, bottom: 28 }, xAxis: axisCat(x), yAxis: axisVal(fmt),
+      tooltip: { ...tipBox(), trigger: "axis", formatter: (ps) => `<b>${fmtDay(x[ps[0].dataIndex])}</b><br>` +
+        ps.filter((p) => p.value != null).map((p) => `${p.marker}${p.seriesName}: <b>${field === "price" ? gbp(p.value, 2) : num(p.value) + " MW"}</b>`).join("<br>") },
+      series: dirs.map((p, k) => ({ name: label(p), type: "line", data: daily[p][field].slice(i0, end), showSymbol: false,
+        lineStyle: { width: field === "price" ? 2 : 1.5, color: colors[k] }, itemStyle: { color: colors[k] } })) });
+    charts.svcPrice.setOption(mk("price", (v) => "£" + v), true);
+    charts.svcVol.setOption(mk("volume", (v) => num(v)), true);
+    document.getElementById("svc-note").textContent = {
+      "Dynamic Containment": "Fast frequency response that acts after a sudden loss of generation or demand (high = frequency falling, low = rising). Bought in six 4-hour EFA blocks a day.",
+      "Dynamic Moderation": "Response that keeps frequency inside its normal band when it moves quickly. Six 4-hour EFA blocks a day.",
+      "Dynamic Regulation": "Slower, continuous response that pulls frequency back to 50 Hz. Prices can be negative: providers pay to hold it and earn from the energy instead.",
+      "Quick Reserve": "Reserve that must reach full output within 1 minute, bought for each half hour (positive = more output, negative = less).",
+      "Slow Reserve": "Reserve that must reach full output within 15 minutes, bought for each half hour.",
+      "Balancing Reserve": "Capacity held back so NESO can call on it in the Balancing Mechanism, bought for each half hour.",
+    }[name] + " Results from NESO's Enduring Auction Capability (EAC) platform; history goes back to when each product moved onto it.";
+    setTable("svc", ["Day", ...dirs.flatMap((p) => [`${label(p)} £/MW/h`, `${label(p)} MW`])],
+      x.map((d, k) => [fmtDay(d), ...dirs.flatMap((p) => [gbp(daily[p].price[i0 + k], 2), num(daily[p].volume[i0 + k])])]).reverse());
+  }
+
+  // ---------- capacity market ----------
+  function drawCm() {
+    const A = D.cm.auctions.filter((a) => a.price != null && (a.type === "T-4" || a.type === "T-1"));
+    const years = [...new Set(A.map((a) => a.deliveryYear))].sort();
+    const priceOf = (y, t) => (A.find((a) => a.deliveryYear === y && a.type === t) || {}).price ?? null;
+    const c4 = css("--accent"), c1 = css("--price-sys");
+    document.getElementById("cm-price-legend").innerHTML = [["T-4 (four years ahead)", c4], ["T-1 (one year ahead)", c1]].map(([l, c]) =>
+      `<span><span class="sw" style="background:${c}"></span>${l}</span>`).join("");
+    charts.cmPrice.setOption({ ...base(), grid: { left: 44, right: 8, top: 10, bottom: 40 },
+      xAxis: { type: "category", data: years, axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } }, axisLabel: { color: css("--text-muted"), fontSize: 11, rotate: 45 } },
+      yAxis: { type: "value", axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => "£" + v }, splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { ...tipBox(), trigger: "axis", axisPointer: { type: "shadow" }, formatter: (ps) => `<b>Delivery year ${years[ps[0].dataIndex]}</b><br>` +
+        ps.filter((p) => p.value != null).map((p) => `${p.marker}${p.seriesName}: <b>${gbp(p.value, 2)}/kW/yr</b>`).join("<br>") },
+      series: [["T-4", c4], ["T-1", c1]].map(([t, c]) => ({ name: t, type: "bar", barGap: "10%", barMaxWidth: 16, data: years.map((y) => priceOf(y, t)),
+        itemStyle: { color: c, borderRadius: [4, 4, 0, 0] } })) }, true);
+
+    const T4 = D.cm.auctions.filter((a) => a.type === "T-4" && Object.keys(a.mixMW || {}).length);
+    const groups = D.cm.groups.filter((g) => T4.some((a) => a.mixMW[g]));
+    const gcol = (g) => g === "Not stated" ? css("--non-bm") : css(SLOTS[D.cm.groups.indexOf(g)] || "--non-bm");
+    document.getElementById("cm-mix-legend").innerHTML = groups.map((g) => `<span><span class="sw" style="background:${gcol(g)}"></span>${g}</span>`).join("");
+    const yrs4 = T4.map((a) => a.deliveryYear);
+    charts.cmMix.setOption({ ...base(), grid: { left: 40, right: 8, top: 10, bottom: 40 },
+      xAxis: { type: "category", data: yrs4, axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } }, axisLabel: { color: css("--text-muted"), fontSize: 11, rotate: 45 } },
+      yAxis: { type: "value", axisLabel: { color: css("--text-muted"), fontSize: 11 }, splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { ...tipBox(), trigger: "axis", axisPointer: { type: "shadow" }, formatter: (ps) => { const a = T4[ps[0].dataIndex];
+        const tot = Object.values(a.mixMW).reduce((s, v) => s + v, 0);
+        return `<b>T-4 for ${a.deliveryYear}</b> · ${num(tot / 1000, 1)} GW` + ps.filter((p) => p.value).sort((x, y) => y.value - x.value)
+          .map((p) => `<br>${p.marker}${p.seriesName}: <b>${num(p.value, 2)} GW</b> (${num(100 * p.value * 1000 / tot, 0)}%)`).join(""); } },
+      series: groups.map((g) => ({ name: g, type: "bar", stack: "m", barMaxWidth: 26, data: T4.map((a) => a.mixMW[g] ? a.mixMW[g] / 1000 : null),
+        itemStyle: { color: gcol(g), borderColor: css("--surface-1"), borderWidth: 1 } })) }, true);
+
+    setTable("cm", ["Auction", "Delivery year", "Clearing price £/kW/yr", "Target MW", "Awarded MW", "Battery de-rating 1h / 2h / 4h"],
+      D.cm.auctions.slice().reverse().map((a) => [a.name, a.deliveryYear, a.price == null ? "not yet held" : gbp(a.price, 2), num(a.targetMW), num(a.awardedMW),
+        ["1h", "2h", "4h"].map((h) => a.derate[h] == null ? "–" : num(100 * a.derate[h], 1) + "%").join(" / ")]));
+  }
+
+  // ---------- table view ----------
+  const tables = {};
+  function setTable(key, head, rows) {
+    tables[key] = { head, rows };
+    if (document.querySelector(`[data-card="${key}"]`).classList.contains("show-table")) renderTable(key);
+  }
+  function renderTable(key) {
+    const { head, rows } = tables[key];
+    document.querySelector(`[data-card="${key}"] .table-wrap`).innerHTML = `<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${
+      rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  }
+  document.querySelectorAll("[data-toggle-table]").forEach((b) => b.addEventListener("click", () => {
+    const card = b.closest(".card"), key = card.dataset.card;
+    card.classList.toggle("show-table");
+    b.textContent = card.classList.contains("show-table") ? "Chart" : "Table";
+    if (card.classList.contains("show-table")) renderTable(key); else Object.values(charts).forEach((c) => c.resize());
+  }));
+
+  // ---------- wiring ----------
+  const seg = (id, attr, set, redraw) => document.getElementById(id).addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    set(b.dataset[attr]);
+    document.querySelectorAll(`#${id} button`).forEach((x) => x.setAttribute("aria-pressed", x === b));
+    redraw();
+  });
+  document.getElementById("svc").innerHTML = SERVICES.map(([n, s]) => `<button data-v="${n}" title="${n}" aria-pressed="${n === SVC}">${s}</button>`).join("");
+  seg("smooth", "s", (v) => { SMOOTH = +v; }, () => D && drawRev());
+  seg("rrange", "r", (v) => { RRANGE = v; }, () => D && drawRev());
+  seg("svc", "v", (v) => { SVC = v; }, () => D && drawSvc());
+  seg("srange", "r", (v) => { SRANGE = v; }, () => D && drawSvc());
+  document.getElementById("rev-legend").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-s]"); if (!b) return;
+    const s = b.dataset.s;
+    if (hidden.has(s)) hidden.delete(s); else if (hidden.size < D.battery.order.length - 1) hidden.add(s);
+    drawRev();
+  });
+
+  function drawAll() { if (!D) return; drawKpis(); drawRev(); drawSvc(); drawCm(); }
+  function showError(e) {
+    const banner = document.getElementById("banner");
+    banner.textContent = `Could not load flexibility data (${e.message}). It appears after the first update run that includes the flexibility export.`;
+    banner.style.display = "block";
+  }
+  async function load() {
+    try {
+      D = await getJson(URL_);
+      document.getElementById("banner").style.display = "none";
+      drawAll();
+      document.getElementById("meta").textContent = `Updated ${new Date(D.updated).toLocaleString("en-GB", { timeZone: TZ, dateStyle: "medium", timeStyle: "short" })} (UK time)`;
+      document.getElementById("footer").innerHTML = `${D.attribution.join(" · ")}. Battery figures are indicative, before costs, degradation and fees.`;
+    } catch (e) { showError(e); }
+  }
+
+  charts.rev = echarts.init(document.getElementById("c-rev"));
+  charts.revAvg = echarts.init(document.getElementById("c-rev-avg"));
+  charts.svcPrice = echarts.init(document.getElementById("c-svc-price"));
+  charts.svcVol = echarts.init(document.getElementById("c-svc-vol"));
+  charts.cmPrice = echarts.init(document.getElementById("c-cm-price"));
+  charts.cmMix = echarts.init(document.getElementById("c-cm-mix"));
+  echarts.connect([charts.svcPrice, charts.svcVol]);
+  window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
+  load();
+  setInterval(load, (cfg.REFRESH_MINUTES || 5) * 60e3 * 6);
+})();
+</script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4b0b6f02732541bab278f3424e3b0bf9"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>
