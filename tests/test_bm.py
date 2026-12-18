@@ -1,0 +1,153 @@
+"""Balancing Mechanism datasets and exports. Fixture rows are real Elexon rows from
+2026-12-17 settlement period 36 (17:30-18:00 UTC), trimmed to a handful."""
+import json
+from datetime import datetime, timezone
+
+import pandas as pd
+import pytest
+import responses
+
+from gbdash.export_bm import (F_PAR, F_SO, F_TAGGED, NON_BM, build_summary, stack_day, tech_of, write_bm)
+from gbdash.registry import load_registry
+from gbdash.sources.elexon import BASE_URL
+from gbdash.sources.elexon_bm import ElexonBMClient, settlement_periods
+from gbdash.storage import Store
+from gbdash.transform import normalise
+
+REG = load_registry()
+UTC = timezone.utc
+T36 = "2026-12-17T17:30:00Z"
+
+
+def stack_row(seq, uid, acc, so, price, vol, niv, par, side_sign=1):
+    return {"settlementDate": "2026-12-17", "settlementPeriod": 36, "startTime": T36, "sequenceNumber": seq,
+            "id": uid, "acceptanceId": acc, "bidOfferPairId": None if acc is None else 1, "soFlag": bool(so),
+            "cadlFlag": None, "storProviderFlag": False, "repricedIndicator": False, "originalPrice": price,
+            "finalPrice": price, "volume": side_sign * vol, "dmatAdjustedVolume": vol, "arbitrageAdjustedVolume": vol,
+            "nivAdjustedVolume": niv, "parAdjustedVolume": par, "transmissionLossMultiplier": 1.0,
+            "reserveScarcityPrice": 0, "createdDateTime": "2026-12-17T18:18:23Z"}
+
+
+OFFERS = [stack_row(1, "30", None, 1, 175.52, 37.5, 37.5, 0),
+          stack_row(5, "31", None, 1, 178.13, 20, 14.04, 1),           # sets the price (PAR)
+          stack_row(98, "T_SVRP-20", 106270, 0, 200, 32.775, 0, None),
+          stack_row(155, "T_SEAB-1", 183132, 0, 250, 238, 0, None)]
+BIDS = [stack_row(46, "T_FOYE-1", 207580, 1, 74.87, 75, 0, None, -1),
+        stack_row(103, "T_SGRWO-1", 39728, 1, -12.93, 74.6, 0, None, -1)]
+
+
+def test_settlement_periods_clock_changes():
+    spring = settlement_periods(datetime(2026, 3, 29, 0, tzinfo=UTC), datetime(2026, 3, 29, 23, tzinfo=UTC))
+    assert spring[0][:2] == ("2026-03-29", 1) and spring[-1][:2] == ("2026-03-29", 46)   # 23-hour day
+    autumn = settlement_periods(datetime(2026, 10, 24, 23, tzinfo=UTC), datetime(2026, 10, 26, 0, tzinfo=UTC))
+    assert autumn[0][:2] == ("2026-10-25", 1) and autumn[-1][:2] == ("2026-10-25", 50)   # 25-hour day
+    winter = settlement_periods(datetime(2026, 12, 17, 17, 30, tzinfo=UTC), datetime(2026, 12, 17, 18, tzinfo=UTC))
+    assert winter == [("2026-12-17", 36, pd.Timestamp(T36))]
+
+
+@responses.activate
+def test_stack_client_fetches_both_sides_and_casts_flags():
+    responses.add(responses.GET, f"{BASE_URL}/balancing/settlement/stack/all/offer/2026-12-17/36", json={"data": OFFERS})
+    responses.add(responses.GET, f"{BASE_URL}/balancing/settlement/stack/all/bid/2026-12-17/36", json={"data": BIDS})
+    frames = list(ElexonBMClient().fetch(REG["bm_stack"], datetime(2026, 12, 17, 17, 30, tzinfo=UTC),
+                                         datetime(2026, 12, 17, 18, tzinfo=UTC)))
+    df = normalise(frames[0], REG["bm_stack"])
+    assert set(df.side) == {"offer", "bid"} and len(df) == 6
+    assert df.loc[df.id == "31", "soFlag"].item() == 1 and df.loc[df.id == "T_SEAB-1", "soFlag"].item() == 0
+
+
+@responses.activate
+def test_volumes_whole_day_keeps_tagged_nonzero_only():
+    def rows(side):
+        sign = 1 if side == "offer" else -1
+        return {"data": [
+            {"startTime": "2026-12-17T17:30:00Z", "settlementDate": "2026-12-17", "settlementPeriod": 36, "bmUnit": "T_SEAB-1",
+             "nationalGridBmUnit": "SEAB-1", "leadPartyName": "X", "bmUnitType": "T", "dataType": "Tagged", "totalVolumeAccepted": sign * 238},
+            {"startTime": "2026-12-17T17:30:00Z", "settlementDate": "2026-12-17", "settlementPeriod": 36, "bmUnit": "T_SEAB-1",
+             "nationalGridBmUnit": "SEAB-1", "leadPartyName": "X", "bmUnitType": "T", "dataType": "Original", "totalVolumeAccepted": sign * 238},
+            {"startTime": "2026-12-17T17:30:00Z", "settlementDate": "2026-12-17", "settlementPeriod": 36, "bmUnit": "T_IDLE-1",
+             "nationalGridBmUnit": "IDLE-1", "leadPartyName": "Y", "bmUnitType": "T", "dataType": "Tagged", "totalVolumeAccepted": 0}]}
+    for side in ("offer", "bid"):
+        responses.add(responses.GET, f"{BASE_URL}/balancing/settlement/indicative/volumes/all/{side}/2026-12-17", json=rows(side))
+    frames = list(ElexonBMClient().fetch(REG["bm_volumes"], datetime(2026, 12, 17, 0, tzinfo=UTC), datetime(2026, 12, 18, tzinfo=UTC)))
+    df = normalise(frames[0], REG["bm_volumes"])
+    assert len(responses.calls) == 2                                     # one request per side for the whole day
+    assert sorted(df.totalVolumeAccepted) == [-238, 238] and set(df.bmUnit) == {"T_SEAB-1"}
+
+
+@responses.activate
+def test_short_window_uses_per_period_requests():
+    for side in ("offer", "bid"):
+        responses.add(responses.GET, f"{BASE_URL}/balancing/settlement/indicative/cashflows/all/{side}/2026-12-17/36", json={"data": []})
+        responses.add(responses.GET, f"{BASE_URL}/balancing/settlement/indicative/cashflows/all/{side}/2026-12-17/37", json={"data": []})
+    list(ElexonBMClient().fetch(REG["bm_cashflows"], datetime(2026, 12, 17, 17, 30, tzinfo=UTC), datetime(2026, 12, 17, 18, 30, tzinfo=UTC)))
+    assert len(responses.calls) == 4
+
+
+def test_replace_groups_drops_rows_that_disappeared(tmp_path):
+    store = Store(str(tmp_path))
+    spec = REG["bm_stack"]
+    first = normalise(pd.DataFrame(OFFERS).assign(side="offer").pipe(lambda d: d.assign(**{c: d[c].map({True: 1, False: 0})
+                      for c in ("soFlag", "storProviderFlag", "repricedIndicator")})), spec)
+    store.upsert(spec, first)
+    second = first[first.sequenceNumber <= 5]                            # restated stack with fewer rows
+    store.upsert(spec, second)
+    assert sorted(store.read(spec).sequenceNumber) == [1, 5]
+
+
+def test_tech_mapping():
+    assert tech_of("CCGT", "T") == "Gas" and tech_of("WIND", "E") == "Wind" and tech_of("INTFR", "I") == "Interconnector"
+    assert tech_of(None, "V", "V__JHABI009") == "Other (incl. batteries)"
+    assert tech_of(None, "T", "T_UNKNOWN-1") == "Unmapped"
+
+
+def _store_with_day(tmp_path):
+    store = Store(str(tmp_path))
+    flags = ("soFlag", "storProviderFlag", "repricedIndicator")
+    rows = pd.concat([pd.DataFrame(OFFERS).assign(side="offer"), pd.DataFrame(BIDS).assign(side="bid")])
+    rows = rows.assign(**{c: rows[c].map({True: 1, False: 0}) for c in flags})
+    store.upsert(REG["bm_stack"], normalise(rows, REG["bm_stack"]))
+    store.upsert(REG["system_prices"], normalise(pd.DataFrame([{"startTime": T36, "settlementDate": "2026-12-17", "settlementPeriod": 36,
+        "systemSellPrice": 178.13, "systemBuyPrice": 178.13, "netImbalanceVolume": 126.04}]), REG["system_prices"]))
+    vol = pd.DataFrame([
+        {"startTime": T36, "settlementDate": "2026-12-17", "settlementPeriod": 36, "side": "offer", "bmUnit": "T_SEAB-1",
+         "nationalGridBmUnit": "SEAB-1", "leadPartyName": "RWE", "bmUnitType": "T", "totalVolumeAccepted": 238},
+        {"startTime": T36, "settlementDate": "2026-12-17", "settlementPeriod": 36, "side": "bid", "bmUnit": "T_SGRWO-1",
+         "nationalGridBmUnit": "SGRWO-1", "leadPartyName": "SSE", "bmUnitType": "T", "totalVolumeAccepted": -74.6}])
+    store.upsert(REG["bm_volumes"], normalise(vol, REG["bm_volumes"]))
+    cash = vol.rename(columns={"totalVolumeAccepted": "totalCashflow"}).assign(totalCashflow=[59500.0, 964.6])
+    store.upsert(REG["bm_cashflows"], normalise(cash, REG["bm_cashflows"]))
+    units = pd.DataFrame([{"elexonBmUnit": "T_SEAB-1", "fuelType": "CCGT", "bmUnitType": "T", "leadPartyName": "RWE"},
+                          {"elexonBmUnit": "T_SGRWO-1", "fuelType": "WIND", "bmUnitType": "T", "leadPartyName": "SSE"},
+                          {"elexonBmUnit": "T_FOYE-1", "fuelType": "NPSHYD", "bmUnitType": "T", "leadPartyName": "SSE"}])
+    store.write_json(f"{store.root}/ref/bmunits.json", {"fetched_at": datetime.now(UTC).isoformat(),
+                                                        "units": units.to_dict("records")}, compact=True)
+    return store, units
+
+
+def test_stack_day_orders_flags_and_techs(tmp_path):
+    store, units = _store_with_day(tmp_path)
+    from gbdash.export_bm import tech_map
+    d = stack_day(store.read(REG["bm_stack"]), store.read(REG["system_prices"]), tech_map(units), "2026-12-17")
+    p = d["periods"][0]
+    assert p["sp"] == 36 and p["price"] == 178.13 and p["niv"] == 126.0
+    assert [r[0] for r in p["offer"]] == sorted(r[0] for r in p["offer"])        # offers cheapest first
+    assert [r[0] for r in p["bid"]] == sorted((r[0] for r in p["bid"]), reverse=True)
+    par = [r for r in p["offer"] if r[2] & F_PAR]
+    assert len(par) == 1 and par[0][3] == "31" and par[0][4] == NON_BM and par[0][2] & F_SO
+    seab = next(r for r in p["offer"] if r[3] == "T_SEAB-1")
+    assert seab[4] == "Gas" and seab[2] & F_TAGGED and not seab[2] & F_SO
+    assert all(r[1] > 0 for r in p["bid"])                                       # volumes as magnitudes
+
+
+def test_write_bm_summary_and_files(tmp_path):
+    store, _ = _store_with_day(tmp_path)
+    out = write_bm(store, REG, now=datetime(2026, 12, 18, 12, tzinfo=UTC))
+    i = out["dates"].index("2026-12-17")
+    assert out["volume"]["offer"]["Gas"][i] == 238 and out["volume"]["bid"]["Wind"][i] == -75
+    assert out["stack_dates"] == ["2026-12-17"]
+    top = out["top"]["7"]["units"]
+    assert top[0]["name"] == "T_SEAB-1" and top[0]["party"] == "RWE" and top[0]["offerCash"] == 59500
+    with store.fs.open(f"{store.root}/web/bm/stack/2026-12-17.json") as f:
+        assert json.loads(f.read())["periods"][0]["sp"] == 36
+    json.dumps(out, allow_nan=False)

@@ -11,6 +11,9 @@ def get_client(source: str):
     if source == "elexon":
         from .elexon import ElexonClient
         return ElexonClient()
+    if source == "elexon_bm":
+        from .elexon_bm import ElexonBMClient
+        return ElexonBMClient()
     if source == "entsoe":
         from .entsoe import EntsoeClient
         return EntsoeClient()
@@ -32,6 +35,7 @@ def is_configured(source: str) -> bool:
 
 ATTRIBUTIONS = {
     "elexon": "Contains BMRS data © Elexon Limited copyright and database right",
+    "elexon_bm": "Contains BMRS data © Elexon Limited copyright and database right",
     "entsoe": "Day-ahead prices: ENTSO-E Transparency Platform",
     "neso": "GB day-ahead (N2EX) prices: NESO Data Portal, NESO Open Data Licence",
     "ecb": "EUR/GBP reference rate: European Central Bank",

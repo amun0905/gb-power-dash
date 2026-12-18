@@ -105,8 +105,14 @@ class Store:
         if df.empty:
             return stats
         periods = df[spec.time_column].dt.strftime("%Y-%m")
+        groups = spec.options.get("replace_groups")
         for period, chunk in df.groupby(periods, sort=True):
             existing = self._read_part(spec, period)
+            if groups and not existing.empty:
+                # Each fetch returns the complete set of rows for a group (e.g. one settlement period's
+                # stack): drop the old rows of those groups, so rows that disappeared upstream go too.
+                incoming = pd.MultiIndex.from_frame(chunk[groups].drop_duplicates())
+                existing = existing[~pd.MultiIndex.from_frame(existing[groups]).isin(incoming)]
             combined = dedupe(pd.concat([existing, chunk], ignore_index=True), spec)
             stats["inserted"] += len(combined) - len(existing)
             stats["updated_or_same"] += len(chunk) - (len(combined) - len(existing))

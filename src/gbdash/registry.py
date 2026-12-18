@@ -45,7 +45,7 @@ class DatasetSpec:
     extra_params: dict[str, str] = field(default_factory=dict)
     version_column: str | None = None
     chunk_days: int = 1
-    lookback_days: int = 2
+    lookback_days: float = 2   # may be fractional (e.g. 0.25 = 6 hours)
     max_staleness_hours: float = 6
     horizon_days: int = 0                      # fetch this far into the future (day-ahead data)
     options: dict = field(default_factory=dict)  # source-specific settings (zones, resource ids, ...)

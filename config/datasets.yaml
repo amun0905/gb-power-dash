@@ -159,3 +159,92 @@ datasets:
     columns:
       startTime: datetime
       rate: float
+
+  # ---------------- balancing mechanism ----------------
+
+  bm_stack:
+    description: Indicative imbalance price stack (accepted offers/bids and non-BM actions) per settlement period
+    source: elexon_bm
+    query: window
+    path: ""
+    time_column: startTime
+    keys: [startTime, side, sequenceNumber]
+    chunk_days: 1
+    lookback_days: 0.25         # re-fetch the last 6 hours (12 periods x 2 sides) each run
+    start: "2026-09-01"
+    max_staleness_hours: 4
+    options:
+      kind: stack
+      replace_groups: [startTime, side]
+    columns:
+      startTime: datetime
+      settlementDate: date
+      settlementPeriod: int
+      side: str
+      sequenceNumber: int
+      id: str
+      acceptanceId: int
+      bidOfferPairId: int
+      soFlag: int
+      cadlFlag: int
+      storProviderFlag: int
+      repricedIndicator: int
+      originalPrice: float
+      finalPrice: float
+      volume: float
+      dmatAdjustedVolume: float
+      arbitrageAdjustedVolume: float
+      nivAdjustedVolume: float
+      parAdjustedVolume: float
+      transmissionLossMultiplier: float
+      reserveScarcityPrice: float
+
+  bm_volumes:
+    description: Indicative total accepted volume per BM unit, settlement period and side (MWh)
+    source: elexon_bm
+    query: window
+    path: ""
+    time_column: startTime
+    keys: [startTime, side, bmUnit]
+    chunk_days: 1
+    lookback_days: 0.25
+    start: "2026-09-01"
+    max_staleness_hours: 4
+    options:
+      kind: volumes
+      replace_groups: [startTime, side]
+    columns:
+      startTime: datetime
+      settlementDate: date
+      settlementPeriod: int
+      side: str
+      bmUnit: str
+      nationalGridBmUnit: str
+      leadPartyName: str
+      bmUnitType: str
+      totalVolumeAccepted: float
+
+  bm_cashflows:
+    description: Indicative cashflow per BM unit, settlement period and side (£)
+    source: elexon_bm
+    query: window
+    path: ""
+    time_column: startTime
+    keys: [startTime, side, bmUnit]
+    chunk_days: 1
+    lookback_days: 0.25
+    start: "2026-09-01"
+    max_staleness_hours: 4
+    options:
+      kind: cashflows
+      replace_groups: [startTime, side]
+    columns:
+      startTime: datetime
+      settlementDate: date
+      settlementPeriod: int
+      side: str
+      bmUnit: str
+      nationalGridBmUnit: str
+      leadPartyName: str
+      bmUnitType: str
+      totalCashflow: float

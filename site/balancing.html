@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GB Power Market · Balancing</title>
+<link rel="icon" href="data:,">
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<link rel="stylesheet" href="style.css">
+<style>
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+  .controls select { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
+                     background: var(--surface-1); color: var(--text-primary); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 2px; font-size: 12px; color: var(--text-secondary); }
+  .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .legend .sw.faded { opacity: .3; }
+  .legend .sw.outlined { background: transparent !important; outline: 2px solid var(--text-primary); outline-offset: -2px; }
+  .chart.stack { height: 420px; }
+  .stackinfo { font-size: 12.5px; color: var(--text-secondary); margin-top: 4px; }
+  .stackinfo b { color: var(--text-primary); }
+  table.rank td, table.rank th { padding: 6px 8px; font-size: 12.5px; }
+  table.rank td, table.rank th { text-align: right; }
+  table.rank td.l, table.rank th.l { text-align: left; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .card-head .seg button { padding: 3px 10px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="banner" id="banner" role="alert"></div>
+<header>
+  <h1>GB Power Market</h1>
+  <nav class="tabs" aria-label="Pages"><a href="./">Overview</a><a href="prices.html">Prices</a><a href="strategies.html">Strategies</a><a href="balancing.html" aria-current="page">Balancing</a></nav>
+  <span class="meta" id="meta">Loading…</span>
+</header>
+
+<main>
+  <section class="kpis" id="kpis" aria-label="Headline figures for the last full day"></section>
+
+  <section class="grid">
+    <article class="card span-12" data-card="stack">
+      <div class="card-head"><h2 id="stack-title">Imbalance price stack</h2><span class="unit">£/MWh against cumulative accepted MWh</span>
+        <div class="controls">
+          <select id="day" aria-label="Settlement day"></select>
+          <select id="sp" aria-label="Settlement period"></select>
+          <div class="seg" role="group" aria-label="Side" id="side">
+            <button data-side="offer">Offers</button><button data-side="bid">Bids</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="stackinfo" id="stack-info"></div>
+      <div class="legend" id="stack-legend"></div>
+      <div class="chart stack" id="c-stack"></div><div class="table-wrap"></div>
+      <p class="note">Each block is one accepted action in that half-hour: width = volume, height = price. Offers are sorted cheapest first, bids dearest first.
+        Faded blocks were tagged out before pricing (for example most system-flagged, i.e. constraint, actions); the outlined block set the price. Line = system price.
+        Grey = non-BM balancing services (DISBSAD). Use the arrow keys after clicking the period list to step through the day.</p>
+    </article>
+
+    <article class="card span-12" data-card="daily">
+      <div class="card-head"><h2 id="daily-title">Accepted volumes by technology</h2><span class="unit" id="daily-unit">GWh per day · offers up, bids down</span>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Measure" id="measure">
+            <button data-m="volume" aria-pressed="true">Volume</button><button data-m="cash">Cashflow</button>
+          </div>
+          <div class="seg" role="group" aria-label="Days" id="days">
+            <button data-d="14">14d</button><button data-d="30" aria-pressed="true">30d</button><button data-d="60">60d</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="chart" id="c-daily"></div><div class="table-wrap"></div>
+      <p class="note">Offers = units paid to increase output (or reduce demand); bids = units paid to reduce output. Cashflow: positive = paid to units, negative = paid by units.
+        Days are settlement days (UK time); today is incomplete.</p>
+    </article>
+
+    <article class="card span-6">
+      <div class="card-head"><h2>Most active units</h2><span class="unit" id="units-unit">last 7 days</span>
+        <div class="controls"><div class="seg" role="group" aria-label="Period" id="topdays">
+          <button data-t="7" aria-pressed="true">7d</button><button data-t="30">30d</button></div></div>
+      </div>
+      <div style="overflow:auto" id="t-units"></div>
+      <p class="note">Ranked by total accepted volume (offers + bids). £k = indicative cashflow.</p>
+    </article>
+
+    <article class="card span-6">
+      <div class="card-head"><h2>Most active lead parties</h2><span class="unit" id="parties-unit">last 7 days</span></div>
+      <div style="overflow:auto" id="t-parties"></div>
+      <p class="note">Lead party = the company registered as responsible for the unit (often the trader or optimiser, not the owner).</p>
+    </article>
+  </section>
+</main>
+<footer id="footer"></footer>
+
+<script>
+(() => {
+  const cfg = window.GBDASH_CONFIG || {};
+  const params = new URLSearchParams(location.search);
+  const BASE = params.get("bm") || cfg.BM_URL || (cfg.DATA_URL || "").replace(/overview\.json.*$/, "") + "bm/";
+  const TZ = "Europe/London";
+  const TECH_VAR = { "Gas": "--fuel-gas", "Wind": "--fuel-wind", "Pumped storage": "--fuel-ps", "Other (incl. batteries)": "--fuel-other",
+                     "Interconnector": "--fuel-imports", "Biomass": "--fuel-biomass", "Unmapped": "--fuel-nuclear", "Hydro": "--fuel-hydro",
+                     "Non-BM (DISBSAD)": "--non-bm" };
+  const F = { SO: 1, CADL: 2, STOR: 4, REPRICED: 8, PAR: 16, TAGGED: 32 };
+
+  let S = null, DAY = null, STACK = null, SPI = -1, SIDE = null, MEASURE = "volume", NDAYS = 30, TOPD = "7";
+  const cache = {};
+  const charts = {};
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const num = (v, d = 0) => v == null || Number.isNaN(v) ? "–" : Number(v).toLocaleString("en-GB", { minimumFractionDigits: d, maximumFractionDigits: d });
+  const gbp = (v, d = 0) => v == null ? "–" : (v < 0 ? "−£" : "£") + num(Math.abs(v), d);
+  const fmtHM = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+  const fmtDay = (d) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" }).format(new Date(d + "T12:00Z"));
+  const colorOf = (t) => css(TECH_VAR[t] || "--non-bm");
+
+  async function getJson(url) {
+    const res = await fetch(`${url}${url.includes("?") ? "&" : "?"}t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return res.json();
+  }
+
+  // ---------- KPIs (last complete settlement day) ----------
+  function drawKpis() {
+    const i = S.dates.length - 2; if (i < 0) return;
+    const sum = (o) => Object.values(o).reduce((s, a) => s + (a[i] || 0), 0);
+    const vO = sum(S.volume.offer), vB = sum(S.volume.bid), cO = sum(S.cash.offer), cB = sum(S.cash.bid);
+    const windBid = S.volume.bid["Wind"] ? S.volume.bid["Wind"][i] : 0, gasOffer = S.volume.offer["Gas"] ? S.volume.offer["Gas"][i] : 0;
+    const tiles = [
+      ["Offers accepted", num(vO / 1000, 1), "GWh", fmtDay(S.dates[i])],
+      ["Bids accepted", num(Math.abs(vB) / 1000, 1), "GWh", fmtDay(S.dates[i])],
+      ["Offer cashflow", gbp(cO / 1e6, 1) + "m", "", "Paid to units"],
+      ["Bid cashflow", gbp(cB / 1e6, 1) + "m", "", cB < 0 ? "Net paid by units" : "Net paid to units"],
+      ["Wind turned down", num(Math.abs(windBid) / 1000, 1), "GWh", "Accepted wind bids"],
+      ["Gas turned up", num(gasOffer / 1000, 1), "GWh", "Accepted gas offers"],
+    ];
+    document.getElementById("kpis").innerHTML = tiles.map(([l, v, u, s]) =>
+      `<div class="kpi"><div class="label">${l}</div><div class="value">${v}<small>${u}</small></div><div class="sub">${s}</div></div>`).join("");
+  }
+
+  // ---------- price stack ----------
+  function fillDays() {
+    const sel = document.getElementById("day");
+    sel.innerHTML = S.stack_dates.slice().reverse().map((d) => `<option value="${d}">${fmtDay(d)}</option>`).join("");
+    if (!DAY || !S.stack_dates.includes(DAY)) DAY = S.stack_dates[S.stack_dates.length - 1];
+    sel.value = DAY;
+  }
+  async function loadDay(day, keepSp) {
+    const wasLast = STACK && STACK.date === day && SPI === STACK.periods.length - 1;  // follow the newest period
+    DAY = day;
+    STACK = cache[day] || (cache[day] = await getJson(`${BASE}stack/${day}.json`));
+    const sel = document.getElementById("sp");
+    sel.innerHTML = STACK.periods.map((p, i) => `<option value="${i}">SP ${p.sp} · ${fmtHM.format(p.t)}–${fmtHM.format(p.t + 30 * 60e3)}</option>`).join("");
+    if (!keepSp || wasLast || SPI < 0 || SPI >= STACK.periods.length) SPI = STACK.periods.length - 1;
+    sel.value = String(SPI);
+    SIDE = null;
+    drawStack();
+  }
+  function drawStack() {
+    if (!STACK || SPI < 0) return;
+    const p = STACK.periods[SPI];
+    const auto = p.niv == null ? "offer" : (p.niv >= 0 ? "offer" : "bid");
+    const side = SIDE || auto;
+    document.querySelectorAll("#side button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.side === side));
+    const rows = p[side] || [];
+    let x = 0;
+    const data = rows.map(([price, vol, flags, id, tech]) => { const item = [x, x + vol, price, tech, flags, id, vol]; x += vol; return item; });
+    const used = rows.filter((r) => !(r[2] & F.TAGGED)).reduce((s, r) => s + r[1], 0);
+    const par = rows.find((r) => r[2] & F.PAR);
+    const short = p.niv != null && p.niv >= 0;
+    document.getElementById("stack-info").innerHTML =
+      `System price <b>${p.price == null ? "–" : gbp(p.price, 2)}/MWh</b> · NIV <b>${num(p.niv, 0)} MWh</b> (system ${p.niv == null ? "–" : short ? "short: offers set the price" : "long: bids set the price"}) · ` +
+      `${rows.length} accepted ${side}s, ${num(x, 0)} MWh, of which ${num(used, 0)} MWh counted towards the price` +
+      (par ? ` · price set by <b>${par[3]}</b> (${par[4]}) at ${gbp(par[0], 2)}` : "");
+    const techs = [...new Set(rows.map((r) => r[4]))];
+    const order = [...S.techs, "Non-BM (DISBSAD)"].filter((t) => techs.includes(t));
+    document.getElementById("stack-legend").innerHTML = order.map((t) => `<span><span class="sw" style="background:${colorOf(t)}"></span>${t}</span>`).join("") +
+      `<span><span class="sw faded" style="background:${css("--text-secondary")}"></span>tagged out</span>` +
+      `<span><span class="sw outlined"></span>set the price</span>`;
+
+    const surf = css("--surface-1"), ink = css("--text-primary");
+    const o = {
+      animation: false,
+      textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },
+      grid: { left: 60, right: 20, top: 16, bottom: 40 },
+      xAxis: { type: "value", min: 0, max: Math.max(Math.ceil(x), 1), name: "cumulative MWh", nameLocation: "middle", nameGap: 26,
+               nameTextStyle: { color: css("--text-muted"), fontSize: 11 },
+               axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => num(v, 0), showMaxLabel: false },
+               splitLine: { show: false }, axisLine: { lineStyle: { color: css("--grid") } } },
+      yAxis: { type: "value", scale: true, axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => "£" + v },
+               splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { trigger: "item", transitionDuration: 0, confine: true, backgroundColor: surf, borderColor: css("--border"),
+                 textStyle: { color: ink, fontSize: 12 },
+                 formatter: (it) => {
+                   if (it.seriesType !== "custom") return "";
+                   const [, , price, tech, flags, id, vol] = it.value;
+                   const tags = [flags & F.SO ? "system-flagged" : "energy", flags & F.CADL ? "short-duration (CADL)" : null,
+                                 flags & F.STOR ? "STOR" : null, flags & F.REPRICED ? "repriced" : null,
+                                 flags & F.TAGGED ? "tagged out" : "counted in price", flags & F.PAR ? "<b>set the price</b>" : null].filter(Boolean);
+                   return `<b>${id}</b> · ${tech}<br>${gbp(price, 2)}/MWh · ${num(vol, 1)} MWh<br><span style="color:${css("--text-secondary")}">${tags.join(" · ")}</span>`;
+                 } },
+      series: [{
+        type: "custom", data, encode: { x: [0, 1], y: 2 },
+        renderItem: (params, api) => {
+          const x0 = api.value(0), x1 = api.value(1), price = api.value(2), flags = api.value(4);
+          const a = api.coord([x0, 0]), b = api.coord([x1, price]);
+          const rect = { x: a[0], y: Math.min(a[1], b[1]), width: Math.max(b[0] - a[0], 0.6), height: Math.abs(b[1] - a[1]) };
+          const isPar = flags & F.PAR;
+          return { type: "rect", shape: rect,
+                   style: { fill: colorOf(api.value(3)), opacity: flags & F.TAGGED ? 0.3 : 1,
+                            stroke: isPar ? ink : surf, lineWidth: isPar ? 2 : (rect.width > 3 ? 0.5 : 0) } };
+        },
+        markLine: p.price == null ? undefined : { silent: true, symbol: "none", data: [{ yAxis: p.price }],
+          lineStyle: { color: ink, width: 1.5, type: "dashed" },
+          label: { formatter: `System price ${gbp(p.price, 2)}`, position: "insideEndTop", color: ink, fontSize: 11 } },
+      }],
+    };
+    charts.stack.setOption(o, true);
+    setTable("stack", ["#", "Unit / action", "Technology", "£/MWh", "MWh", "Flags"],
+      rows.map((r, i) => [i + 1, r[3], r[4], num(r[0], 2), num(r[1], 2),
+        [r[2] & F.SO ? "SO" : "", r[2] & F.CADL ? "CADL" : "", r[2] & F.STOR ? "STOR" : "", r[2] & F.REPRICED ? "repriced" : "",
+         r[2] & F.TAGGED ? "tagged out" : "", r[2] & F.PAR ? "PRICE-SETTING" : ""].filter(Boolean).join(" ")]));
+  }
+
+  // ---------- daily by technology ----------
+  function drawDaily() {
+    const n = S.dates.length, i0 = Math.max(0, n - NDAYS);
+    const dates = S.dates.slice(i0);
+    const src = S[MEASURE], scale = MEASURE === "volume" ? 1 / 1000 : 1 / 1e6;
+    const unit = MEASURE === "volume" ? " GWh" : "m";
+    document.getElementById("daily-title").textContent = MEASURE === "volume" ? "Accepted volumes by technology" : "Indicative cashflows by technology";
+    document.getElementById("daily-unit").textContent = MEASURE === "volume" ? "GWh per day · offers up, bids down" : "£m per day · offers and bids";
+    const series = [];
+    S.techs.forEach((t) => {
+      const c = colorOf(t);
+      ["offer", "bid"].forEach((side) => series.push({
+        name: t, type: "bar", stack: side, barMaxWidth: 26, itemStyle: { color: c, borderColor: css("--surface-1"), borderWidth: 1 },
+        data: src[side][t].slice(i0).map((v) => v == null ? null : v * scale) }));
+    });
+    const o = {
+      animation: false,
+      textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },
+      grid: { left: 56, right: 16, top: 36, bottom: 28 },
+      legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 10, itemHeight: 10, itemGap: 12, data: S.techs,
+                textStyle: { color: css("--text-secondary"), fontSize: 12 } },
+      xAxis: { type: "category", data: dates.map(fmtDay), axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } },
+               axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true } },
+      yAxis: { type: "value", axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => MEASURE === "volume" ? v : "£" + v + "m" },
+               splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { trigger: "axis", transitionDuration: 0, confine: true, axisPointer: { type: "shadow" },
+                 backgroundColor: css("--surface-1"), borderColor: css("--border"), textStyle: { color: css("--text-primary"), fontSize: 12 },
+                 formatter: (ps) => {
+                   const by = {}; ps.forEach((p) => { by[p.seriesName] = by[p.seriesName] || { c: p.color, o: 0, b: 0 };
+                     if (p.seriesIndex % 2 === 0) by[p.seriesName].o = p.value || 0; else by[p.seriesName].b = p.value || 0; });
+                   const fmt = (v) => MEASURE === "volume" ? num(v, 1) + unit : gbp(v, 2) + unit;
+                   const rows = Object.entries(by).filter(([, v]) => v.o || v.b).map(([k, v]) =>
+                     `<tr><td><span class="sw" style="background:${v.c}"></span>${k}</td><td style="text-align:right;padding-left:12px">${fmt(v.o)}</td><td style="text-align:right;padding-left:12px">${fmt(v.b)}</td></tr>`).join("");
+                   return `<b>${ps[0].axisValue}</b><table style="font-size:12px;margin-top:4px"><tr><td></td><td style="text-align:right;padding-left:12px">Offers</td><td style="text-align:right;padding-left:12px">Bids</td></tr>${rows}</table>`;
+                 } },
+      series,
+    };
+    charts.daily.setOption(o, true);
+    setTable("daily", ["Day", ...S.techs.flatMap((t) => [`${t} offers`, `${t} bids`])],
+      dates.map((d, k) => [fmtDay(d), ...S.techs.flatMap((t) => [src.offer[t][i0 + k], src.bid[t][i0 + k]].map((v) => num(v * scale, 2)))]));
+  }
+
+  // ---------- rankings ----------
+  function drawTop() {
+    const T = S.top[TOPD];
+    const k = (v) => v == null ? "–" : gbp(v / 1000, 0) + "k";
+    const head = (first, extra) => `<thead><tr><th class="l">${first}</th>${extra}<th>Offers MWh</th><th>Bids MWh</th><th>Offers £k</th><th>Bids £k</th></tr></thead>`;
+    document.getElementById("t-units").innerHTML = `<table class="rank">${head("Unit", '<th class="l">Lead party</th><th class="l">Technology</th>')}<tbody>${
+      T.units.map((u) => `<tr><td class="l">${u.name}</td><td class="l">${u.party || ""}</td><td class="l"><span class="sw" style="background:${colorOf(u.tech)}"></span>${u.tech}</td>
+        <td>${num(u.offerMWh)}</td><td>${num(u.bidMWh)}</td><td>${k(u.offerCash)}</td><td>${k(u.bidCash)}</td></tr>`).join("")}</tbody></table>`;
+    document.getElementById("t-parties").innerHTML = `<table class="rank">${head("Lead party", "")}<tbody>${
+      T.parties.map((u) => `<tr><td class="l">${u.name || "(unknown)"}</td>
+        <td>${num(u.offerMWh)}</td><td>${num(u.bidMWh)}</td><td>${k(u.offerCash)}</td><td>${k(u.bidCash)}</td></tr>`).join("")}</tbody></table>`;
+    document.getElementById("units-unit").textContent = document.getElementById("parties-unit").textContent = `last ${TOPD} days`;
+  }
+
+  // ---------- table view ----------
+  const tables = {};
+  function setTable(key, head, rows) {
+    tables[key] = { head, rows };
+    if (document.querySelector(`[data-card="${key}"]`).classList.contains("show-table")) renderTable(key);
+  }
+  function renderTable(key) {
+    const { head, rows } = tables[key];
+    document.querySelector(`[data-card="${key}"] .table-wrap`).innerHTML = `<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${
+      rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  }
+  document.querySelectorAll("[data-toggle-table]").forEach((b) => b.addEventListener("click", () => {
+    const card = b.closest(".card"), key = card.dataset.card;
+    card.classList.toggle("show-table");
+    b.textContent = card.classList.contains("show-table") ? "Chart" : "Table";
+    if (card.classList.contains("show-table")) renderTable(key); else charts[key] && charts[key].resize();
+  }));
+
+  // ---------- wiring ----------
+  const seg = (id, attr, set, redraw) => document.getElementById(id).addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    set(b.dataset[attr]);
+    document.querySelectorAll(`#${id} button`).forEach((x) => x.setAttribute("aria-pressed", x === b));
+    redraw();
+  });
+  seg("side", "side", (v) => { SIDE = v; }, drawStack);
+  seg("measure", "m", (v) => { MEASURE = v; }, drawDaily);
+  seg("days", "d", (v) => { NDAYS = +v; }, drawDaily);
+  seg("topdays", "t", (v) => { TOPD = v; }, drawTop);
+  document.getElementById("day").addEventListener("change", (e) => loadDay(e.target.value, true).catch(showError));
+  document.getElementById("sp").addEventListener("change", (e) => { SPI = +e.target.value; SIDE = null; drawStack(); });
+
+  function showError(e) {
+    const banner = document.getElementById("banner");
+    banner.textContent = `Could not load balancing data (${e.message}). It appears after the first update run that includes the balancing export.`;
+    banner.style.display = "block";
+  }
+  async function load(first) {
+    try {
+      S = await getJson(`${BASE}summary.json`);
+      document.getElementById("banner").style.display = "none";
+      drawKpis(); drawDaily(); drawTop();
+      const atLatest = !DAY || DAY === S.stack_dates[S.stack_dates.length - 1];
+      fillDays();
+      if (first || atLatest) { delete cache[DAY]; await loadDay(DAY, !first); }
+      document.getElementById("meta").textContent = `Updated ${new Date(S.generated_at).toLocaleString("en-GB", { timeZone: TZ, dateStyle: "medium", timeStyle: "short" })} (UK time)`;
+      document.getElementById("footer").innerHTML = `${S.attribution.join(" · ")}. ${S.notes.join(" ")}`;
+    } catch (e) { showError(e); }
+  }
+
+  charts.stack = echarts.init(document.getElementById("c-stack"));
+  charts.daily = echarts.init(document.getElementById("c-daily"));
+  window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); });
+  load(true);
+  setInterval(() => load(false), (cfg.REFRESH_MINUTES || 5) * 60e3);
+})();
+</script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4b0b6f02732541bab278f3424e3b0bf9"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

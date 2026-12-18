@@ -90,6 +90,19 @@ then closing the position by selling at MID or by settling at the system price. 
 `web/strategies.json` with daily P&L, traded MWh, possible MWh and an hour × month spread heatmap, starting from `da_gb_n2ex.start`.
 MID is a volume-weighted index rather than an executable price, and the backtest includes no fees or slippage.
 
+## Balancing tab (`site/balancing.html`)
+
+| dataset | Elexon endpoint | notes |
+|---|---|---|
+| `bm_stack` | `/balancing/settlement/stack/all/{offer\|bid}/{date}/{period}` | indicative imbalance price stack, one request per period and side |
+| `bm_volumes` | `/balancing/settlement/indicative/volumes/all/{side}/{date}[/{period}]` | accepted MWh per BM unit ("Tagged" data type = total accepted) |
+| `bm_cashflows` | `/balancing/settlement/indicative/cashflows/all/{side}/{date}[/{period}]` | indicative £ per BM unit |
+
+BM unit reference data (`/reference/bmunits/all`) is cached in the store at `ref/bmunits.json` and refreshed daily; it maps
+units to technology and lead party. `gbdash export` writes `web/bm/summary.json` plus one stack file per day
+(`web/bm/stack/YYYY-MM-DD.json`, last 30 days). History starts at the datasets' `start` (2026-09-01); load it with the
+backfill workflow (datasets `bm_stack bm_volumes bm_cashflows`, about an hour because the stack needs one request per period).
+
 ## Website (`site/`)
 
 A static page (`site/index.html` with ECharts) that reads `web/overview.json` from the bucket.
