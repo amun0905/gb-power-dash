@@ -4,6 +4,8 @@ web/bm/summary.json          daily accepted volumes and cashflows by technology 
                              top units and parties for 7 and 30 days, list of available stack days
 web/bm/stack/YYYY-MM-DD.json the imbalance price stack for each settlement period of one day
                              (only the last STACK_DAYS days are kept)
+web/bm/units.json            BM unit list for the unit explorer: code, name, lead party, technology, capacity,
+                             and accepted MWh over the summary window (the page fetches unit detail from Elexon live)
 web/bm/price_setters.json    for every settlement period since the start of the data: which technology's action
                              set the imbalance price (the PAR volume), on which side, and at what price
 """
@@ -141,7 +143,12 @@ def build_summary(store: Store, registry: dict[str, DatasetSpec], units: pd.Data
         parties = parties.assign(party=parties.index, tech=None)
         return {"units": rows(units_top, "unit"), "parties": rows(parties, "party")}
 
+    activity = {}
+    if not vol.empty:
+        activity = vol.assign(a=vol.totalVolumeAccepted.abs()).groupby("bmUnit").a.sum().to_dict()
+
     return {
+        "_activity": activity,
         "dates": dates,
         "techs": TECHS,
         "volume": by_day_tech(vol, "totalVolumeAccepted"),
@@ -279,6 +286,23 @@ def setter_summary(rows: list[list], dates: list[str]) -> dict:
     return {c: [int(v) for v in t[c]] for c in t.columns}
 
 
+def write_units(store: Store, units: pd.DataFrame, tmap: dict, activity: dict) -> None:
+    """Slim unit list for the explorer's search box (Elexon's own list is about 2 MB)."""
+    rows = []
+    for r in (units.itertuples() if not units.empty else []):
+        uid = r.elexonBmUnit
+        if not isinstance(uid, str) or not uid:
+            continue
+        name = getattr(r, "bmUnitName", None)
+        rows.append([uid, name if isinstance(name, str) and name != uid else "", getattr(r, "leadPartyName", None) or "",
+                     tmap.get(uid) or tech_of(None, None, uid), _num(getattr(r, "generationCapacity", None), 0),
+                     _num(getattr(r, "demandCapacity", None), 0), _num(activity.get(uid, 0), 0) or 0])
+    rows.sort(key=lambda x: (-x[6], x[0]))
+    store.write_json(f"{store.root}/web/bm/units.json",
+                     {"fields": ["unit", "name", "leadParty", "tech", "genCapMW", "demCapMW", "acceptedMWh"], "units": rows},
+                     compact=True)
+
+
 def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     units = load_bmunits(store)
@@ -286,6 +310,7 @@ def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     summary = build_summary(store, registry, units, now)
     setters = update_price_setters(store, registry, tmap, now)
     summary["price_setter_counts"] = setter_summary(setters["rows"], summary["dates"])
+    write_units(store, units, tmap, summary.pop("_activity"))
 
     # stack files: write missing days within STACK_DAYS, always rewrite the most recent days, prune old
     today = now.tz_convert(TZ).normalize()

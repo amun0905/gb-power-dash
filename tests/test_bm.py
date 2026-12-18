@@ -154,6 +154,10 @@ def test_write_bm_summary_and_files(tmp_path):
     assert out["stack_dates"] == ["2026-12-17"]
     top = out["top"]["7"]["units"]
     assert top[0]["name"] == "T_SEAB-1" and top[0]["party"] == "RWE" and top[0]["offerCash"] == 59500
+    with store.fs.open(f"{store.root}/web/bm/units.json") as f:
+        units = json.loads(f.read())["units"]
+    assert units[0][0] == "T_SEAB-1" and units[0][3] == "Gas" and units[0][6] == 238    # most active first
+    assert "_activity" not in out
     with store.fs.open(f"{store.root}/web/bm/stack/2026-12-17.json") as f:
         assert json.loads(f.read())["periods"][0]["sp"] == 36
     json.dumps(out, allow_nan=False)

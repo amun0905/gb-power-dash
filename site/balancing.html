@@ -27,6 +27,20 @@
   .split { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
   .split h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
   @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  .controls input[type=search], .controls input[type=date] { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border);
+                     border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+  .controls input[type=search] { width: 300px; max-width: 70vw; }
+  .controls .navbtn { font: inherit; font-size: 13px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 6px;
+                      background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
+  .unitstats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin: 10px 0 6px; }
+  .unitstats > div { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .unitstats .l { font-size: 11.5px; color: var(--text-secondary); } .unitstats .v { font-size: 17px; font-weight: 650; }
+  @media (max-width: 1100px) { .unitstats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .unithead { font-size: 13px; color: var(--text-secondary); } .unithead b { color: var(--text-primary); font-size: 15px; }
+  .chart.mw { height: 340px; } .chart.bo { height: 230px; }
+  table.rank tr.pick { cursor: pointer; } table.rank tr.pick:hover td { background: var(--grid); }
+  [data-card="unit"].show-table h3, [data-card="unit"].show-table #u-legend { display: none; }
+  .status { font-size: 12.5px; color: var(--text-muted); min-height: 1em; }
 </style>
 </head>
 <body>
@@ -107,13 +121,39 @@
           <button data-t="7" aria-pressed="true">7d</button><button data-t="30">30d</button></div></div>
       </div>
       <div style="overflow:auto" id="t-units"></div>
-      <p class="note">Ranked by total accepted volume (offers + bids). £k = indicative cashflow.</p>
+      <p class="note">Ranked by total accepted volume (offers + bids). £k = indicative cashflow. Click a unit to open it in the unit explorer below.</p>
     </article>
 
     <article class="card span-6">
       <div class="card-head"><h2>Most active lead parties</h2><span class="unit" id="parties-unit">last 7 days</span></div>
       <div style="overflow:auto" id="t-parties"></div>
       <p class="note">Lead party = the company registered as responsible for the unit (often the trader or optimiser, not the owner).</p>
+    </article>
+    <article class="card span-12" data-card="unit" id="unit-explorer">
+      <div class="card-head"><h2>Unit explorer</h2><span class="unit">one BM unit, one settlement day, live from Elexon</span>
+        <div class="controls">
+          <input type="search" id="u-search" list="u-list" placeholder="Unit code, name or lead party" aria-label="BM unit" autocomplete="off">
+          <datalist id="u-list"></datalist>
+          <button class="navbtn" id="u-prev" aria-label="Previous day">‹</button>
+          <input type="date" id="u-day" aria-label="Settlement day">
+          <button class="navbtn" id="u-next" aria-label="Next day">›</button>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="unithead" id="u-head"></div>
+      <div class="unitstats" id="u-stats"></div>
+      <div class="status" id="u-status"></div>
+      <h3 style="margin:8px 0 0;font-size:12.5px;font-weight:600;color:var(--text-secondary)">Output (MW): what the unit planned vs. what NESO instructed</h3>
+      <div class="legend" id="u-legend"></div>
+      <div class="chart mw" id="c-unit-mw"></div>
+      <h3 style="margin:4px 0 0;font-size:12.5px;font-weight:600;color:var(--text-secondary)">Submitted prices (£/MWh) for the first bid-offer pair each side</h3>
+      <div class="chart bo" id="c-unit-bo"></div>
+      <div class="table-wrap"></div>
+      <p class="note">PN = physical notification, the output the unit told NESO it planned (negative = consuming, e.g. a battery charging).
+        After instructions = PN changed by NESO's accepted bids and offers (the latest acceptance applies from its start time).
+        MEL / MIL = the maximum and minimum output it declared possible. Prices: the offer to go up by the first pair's MW and the bid to come down by it;
+        hover for every pair. Prices of ±£9,999 or more are placeholders meaning "not available" and are hidden. The Table button lists the acceptances.
+        Volumes and cashflows are Elexon's indicative settlement figures. Price-setting periods are counted for the last 30 days only.</p>
     </article>
   </section>
 </main>
@@ -369,13 +409,193 @@
     const k = (v) => v == null ? "–" : gbp(v / 1000, 0) + "k";
     const head = (first, extra) => `<thead><tr><th class="l">${first}</th>${extra}<th>Offers MWh</th><th>Bids MWh</th><th>Offers £k</th><th>Bids £k</th></tr></thead>`;
     document.getElementById("t-units").innerHTML = `<table class="rank">${head("Unit", '<th class="l">Lead party</th><th class="l">Technology</th>')}<tbody>${
-      T.units.map((u) => `<tr><td class="l">${u.name}</td><td class="l">${u.party || ""}</td><td class="l"><span class="sw" style="background:${colorOf(u.tech)}"></span>${u.tech}</td>
+      T.units.map((u) => `<tr class="pick" data-unit="${u.name}" title="Open in the unit explorer"><td class="l">${u.name}</td><td class="l">${u.party || ""}</td><td class="l"><span class="sw" style="background:${colorOf(u.tech)}"></span>${u.tech}</td>
         <td>${num(u.offerMWh)}</td><td>${num(u.bidMWh)}</td><td>${k(u.offerCash)}</td><td>${k(u.bidCash)}</td></tr>`).join("")}</tbody></table>`;
     document.getElementById("t-parties").innerHTML = `<table class="rank">${head("Lead party", "")}<tbody>${
       T.parties.map((u) => `<tr><td class="l">${u.name || "(unknown)"}</td>
         <td>${num(u.offerMWh)}</td><td>${num(u.bidMWh)}</td><td>${k(u.offerCash)}</td><td>${k(u.bidCash)}</td></tr>`).join("")}</tbody></table>`;
     document.getElementById("units-unit").textContent = document.getElementById("parties-unit").textContent = `last ${TOPD} days`;
   }
+
+  // ---------- unit explorer (fetched live from Elexon) ----------
+  const API = "https://data.elexon.co.uk/bmrs/api/v1";
+  let UNITS = null, UID = null, UDAY = null, UDATA = null, ureq = 0;
+  const uMap = new Map();
+  const iso = (ms) => new Date(ms).toISOString().slice(0, 16) + "Z";
+  function ukMidnight(day) {                                       // UTC ms of 00:00 UK time on that day
+    const g = Date.parse(day + "T00:00Z"), h = +new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", hourCycle: "h23" }).format(g);
+    return h === 0 ? g : g - h * 3600e3;
+  }
+  const addDay = (day, n) => { const d = new Date(day + "T12:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const todayUk = () => fmtUkDay.format(Date.now());
+  async function api(path) {
+    const r = await fetch(API + path);
+    if (!r.ok) throw new Error(`Elexon HTTP ${r.status}`);
+    const j = await r.json(); return Array.isArray(j) ? j : (j.data || []);
+  }
+  async function loadUnits() {
+    try { UNITS = (await getJson(`${BASE}units.json`)).units; } catch (e) { UNITS = []; }
+    const dl = document.getElementById("u-list");
+    dl.innerHTML = UNITS.slice(0, 1500).map((u) => `<option value="${u[0]}">${[u[1], u[2], u[3]].filter(Boolean).join(" · ")}</option>`).join("");
+    UNITS.forEach((u) => uMap.set(u[0], u));
+  }
+  function unitLabel(id) { const u = uMap.get(id); return u ? [u[1], u[2]].filter(Boolean).join(" · ") : ""; }
+
+  // piecewise-linear segments -> value per minute from t0 (null where nothing is defined)
+  function paint(arr, t0, segs, valFrom = "levelFrom", valTo = "levelTo") {
+    segs.forEach((s) => {
+      const a = Math.round((Date.parse(s.timeFrom) - t0) / 60e3), b = Math.round((Date.parse(s.timeTo) - t0) / 60e3);
+      for (let m = Math.max(a, 0); m < Math.min(b, arr.length); m++) arr[m] = s[valFrom] + (s[valTo] - s[valFrom]) * (b > a ? (m - a) / (b - a) : 0);
+      if (b === a && a >= 0 && a < arr.length) arr[a] = s[valTo];
+    });
+    return arr;
+  }
+  function boal(n, t0, acc) {                                       // latest acceptance wins from its start time onwards
+    const lvl = new Array(n).fill(null), by = new Map();
+    acc.forEach((a) => (by.get(a.acceptanceNumber) || by.set(a.acceptanceNumber, []).get(a.acceptanceNumber)).push(a));
+    [...by.keys()].sort((x, y) => x - y).forEach((k) => {
+      const segs = by.get(k), start = Math.round((Math.min(...segs.map((s) => Date.parse(s.timeFrom))) - t0) / 60e3);
+      for (let m = Math.max(start, 0); m < n; m++) lvl[m] = null;
+      paint(lvl, t0, segs);
+    });
+    return lvl;
+  }
+
+  async function loadUnit() {
+    if (!UID || !UDAY) return;
+    const my = ++ureq, st = document.getElementById("u-status");
+    st.textContent = `Loading ${UID} for ${fmtDay(UDAY)} from Elexon…`;
+    history.replaceState(null, "", `?${new URLSearchParams({ ...Object.fromEntries(params), unit: UID, day: UDAY })}${location.hash}`);
+    const t0 = ukMidnight(UDAY), t1 = ukMidnight(addDay(UDAY, 1)), n = Math.round((t1 - t0) / 60e3);
+    const q = `bmUnit=${encodeURIComponent(UID)}&from=${iso(t0)}&to=${iso(t1)}`;
+    const qa = `bmUnit=${encodeURIComponent(UID)}&from=${iso(t0 - 6 * 3600e3)}&to=${iso(t1)}`;
+    const side = (kind, s) => api(`/balancing/settlement/indicative/${kind}/all/${s}/${UDAY}?bmUnit=${encodeURIComponent(UID)}`).catch(() => []);
+    try {
+      const [phys, acc, bod, vo, vb, co, cb, stack] = await Promise.all([
+        api(`/balancing/physical?${q}`), api(`/balancing/acceptances?${qa}`), api(`/balancing/bid-offer?${q}`),
+        side("volumes", "offer"), side("volumes", "bid"), side("cashflows", "offer"), side("cashflows", "bid"),
+        S && S.stack_dates.includes(UDAY) ? (cache[UDAY] ? Promise.resolve(cache[UDAY]) : getJson(`${BASE}stack/${UDAY}.json`).then((d) => (cache[UDAY] = d))).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (my !== ureq) return;
+      const ds = (k) => phys.filter((x) => x.dataset === k);
+      const pn = paint(new Array(n).fill(null), t0, ds("PN"));
+      const mel = paint(new Array(n).fill(null), t0, ds("MELS")), mil = paint(new Array(n).fill(null), t0, ds("MILS"));
+      const accDay = acc.filter((a) => Date.parse(a.timeTo) > t0 && Date.parse(a.timeFrom) < t1);
+      const lv = boal(n, t0, accDay);
+      const instructed = lv.map((v, i) => v == null ? pn[i] : v);
+      const tagged = (rows) => rows.filter((r) => r.dataType === "Tagged").reduce((s, r) => s + (r.totalVolumeAccepted || 0), 0);
+      const cash = (rows) => rows.reduce((s, r) => s + (r.totalCashflow || 0), 0);
+      let par = null;
+      if (stack) par = stack.periods.filter((p) => [...(p.offer || []), ...(p.bid || [])].some((r) => r[3] === UID && (r[2] & F.PAR))).length;
+      UDATA = { t0, n, pn, mel, mil, instructed, lv, acc: accDay, bod, vol: { o: tagged(vo), b: tagged(vb) }, cash: { o: cash(co), b: cash(cb) }, par };
+      st.textContent = phys.length || acc.length || bod.length ? "" : `No physical, bid-offer or acceptance data for ${UID} on ${fmtDay(UDAY)}.`;
+      drawUnit();
+    } catch (e) {
+      if (my === ureq) st.textContent = `Could not load from Elexon (${e.message}). Try again in a moment.`;
+    }
+  }
+
+  function drawUnit() {
+    if (!UDATA) return;
+    const D = UDATA, u = uMap.get(UID);
+    const cap = u ? [u[4] ? `${num(u[4])} MW generation` : "", u[5] ? `${num(Math.abs(u[5]))} MW demand` : ""].filter(Boolean).join(", ") : "";
+    document.getElementById("u-head").innerHTML = `<b>${UID}</b> ${u && u[1] ? "· " + u[1] : ""} ${u && u[2] ? "· " + u[2] : ""}` +
+      (u ? ` · <span class="sw" style="background:${colorOf(u[3])}"></span>${u[3]}` : "") + (cap ? ` · ${cap}` : "") + ` · ${fmtDay(UDAY)}`;
+    const so = new Set(D.acc.filter((a) => a.soFlag).map((a) => a.acceptanceNumber)).size;
+    const nacc = new Set(D.acc.map((a) => a.acceptanceNumber)).size;
+    const stats = [
+      ["Offers accepted", num(D.vol.o, 1) + " MWh"], ["Bids accepted", num(Math.abs(D.vol.b), 1) + " MWh"],
+      ["Offer cashflow", gbp(D.cash.o / 1000, 1) + "k"], ["Bid cashflow", gbp(D.cash.b / 1000, 1) + "k"],
+      ["Acceptances", `${nacc}${so ? ` <small style="font-weight:500;color:var(--text-secondary)">(${so} system-flagged)</small>` : ""}`],
+      ["Set the imbalance price", D.par == null ? "–" : `${D.par} period${D.par === 1 ? "" : "s"}`],
+    ];
+    document.getElementById("u-stats").innerHTML = stats.map(([l, v]) => `<div><div class="l">${l}</div><div class="v">${v}</div></div>`).join("");
+
+    const xs = [...Array(D.n).keys()].map((m) => D.t0 + m * 60e3);
+    const pair = (a) => xs.map((t, i) => a[i] == null ? [t, null] : [t, Math.round(a[i] * 10) / 10]);
+    const ink = css("--text-primary"), muted = css("--text-muted"), sec = css("--text-secondary"), acc = css("--accent");
+    const lines = [
+      { name: "PN (planned)", data: pair(D.pn), color: sec, width: 1.5, type: "solid" },
+      { name: "After instructions", data: pair(D.instructed), color: acc, width: 2, type: "solid" },
+      { name: "MEL (max)", data: pair(D.mel), color: muted, width: 1, type: "dashed" },
+      { name: "MIL (min)", data: pair(D.mil), color: muted, width: 1, type: "dotted" },
+    ];
+    document.getElementById("u-legend").innerHTML = lines.map((l) =>
+      `<span><span class="sw" style="height:2px;width:14px;vertical-align:3px;background:${l.type === "solid" ? l.color : "none"};border-top:${l.type === "solid" ? "0" : `2px ${l.type} ${l.color}`}"></span>${l.name}</span>`).join("");
+    const axisX = { type: "time", min: D.t0, max: D.t0 + D.n * 60e3, axisLine: { lineStyle: { color: css("--grid") } }, splitLine: { show: false },
+                    axisLabel: { color: muted, fontSize: 11, formatter: (v) => fmtHM.format(v), hideOverlap: true } };
+    const base = { animation: false, textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: sec } };
+    const tipBox = { transitionDuration: 0, confine: true, backgroundColor: css("--surface-1"), borderColor: css("--border"), textStyle: { color: ink, fontSize: 12 } };
+    charts.unitMw.setOption({ ...base, grid: { left: 56, right: 16, top: 10, bottom: 28 }, xAxis: axisX,
+      yAxis: { type: "value", scale: true, axisLabel: { color: muted, fontSize: 11 }, splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { ...tipBox, trigger: "axis", axisPointer: { type: "line" }, formatter: (ps) => `<b>${fmtHM.format(ps[0].value[0])}</b><br>` +
+        ps.filter((p) => p.value[1] != null).map((p) => `${p.seriesName}: <b>${num(p.value[1], 1)} MW</b>`).join("<br>") },
+      series: lines.map((l) => ({ name: l.name, type: "line", data: l.data, showSymbol: false, connectNulls: false,
+        lineStyle: { color: l.color, width: l.width, type: l.type }, itemStyle: { color: l.color }, z: l.name === "After instructions" ? 3 : 2 })) }, true);
+
+    // bid-offer prices per settlement period
+    const PH = 9999, bySp = new Map();
+    D.bod.forEach((b) => { const t = Date.parse(b.timeFrom); (bySp.get(t) || bySp.set(t, []).get(t)).push(b); });
+    const times = [...bySp.keys()].filter((t) => t >= D.t0 && t < D.t0 + D.n * 60e3).sort((a, b) => a - b);
+    const clean = (v) => v == null || Math.abs(v) >= PH ? null : v;
+    const pick = (t, id, f) => { const r = (bySp.get(t) || []).find((b) => b.pairId === id); return r ? clean(r[f]) : null; };
+    const stepData = (id, f) => times.flatMap((t) => { const v = pick(t, id, f); return [[t, v], [t + 30 * 60e3 - 1, v]]; });
+    const cO = css("--price-sys"), cB = css("--price-mid");
+    charts.unitBo.setOption({ ...base, grid: { left: 56, right: 16, top: 26, bottom: 28 }, xAxis: axisX,
+      legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 12, itemHeight: 3, textStyle: { color: sec, fontSize: 12 } },
+      yAxis: { type: "value", scale: true, axisLabel: { color: muted, fontSize: 11, formatter: (v) => "£" + v }, splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { ...tipBox, trigger: "axis", formatter: (ps) => {
+        const t = times.filter((x) => x <= ps[0].value[0]).pop(); if (t == null) return "";
+        const rows = (bySp.get(t) || []).slice().sort((a, b) => b.pairId - a.pairId).map((b) =>
+          `<tr><td>${b.pairId > 0 ? "+" : ""}${b.pairId}</td><td style="text-align:right;padding-left:10px">${num(b.levelFrom)} MW</td>` +
+          `<td style="text-align:right;padding-left:10px">${clean(b.offer) == null ? "n/a" : gbp(b.offer, 2)}</td><td style="text-align:right;padding-left:10px">${clean(b.bid) == null ? "n/a" : gbp(b.bid, 2)}</td></tr>`).join("");
+        return `<b>${fmtHM.format(t)}–${fmtHM.format(t + 30 * 60e3)}</b><table style="font-size:12px;margin-top:4px"><tr><td>Pair</td><td style="text-align:right;padding-left:10px">Level</td>` +
+               `<td style="text-align:right;padding-left:10px">Offer</td><td style="text-align:right;padding-left:10px">Bid</td></tr>${rows}</table>`; } },
+      series: [
+        { name: "Offer, pair +1", type: "line", data: stepData(1, "offer"), showSymbol: false, lineStyle: { color: cO, width: 2 }, itemStyle: { color: cO } },
+        { name: "Bid, pair −1", type: "line", data: stepData(-1, "bid"), showSymbol: false, lineStyle: { color: cB, width: 2 }, itemStyle: { color: cB } },
+      ] }, true);
+
+    const accRows = [...new Map(D.acc.map((a) => [a.acceptanceNumber, a])).keys()].sort((a, b) => a - b).map((k) => {
+      const segs = D.acc.filter((a) => a.acceptanceNumber === k).sort((a, b) => Date.parse(a.timeFrom) - Date.parse(b.timeFrom));
+      const f = segs[0], l = segs[segs.length - 1];
+      return [k, fmtHM.format(Date.parse(f.acceptanceTime)), `${fmtHM.format(Date.parse(f.timeFrom))}–${fmtHM.format(Date.parse(l.timeTo))}`,
+              segs.map((s) => num(s.levelTo, 0)).join(" → "), [f.soFlag ? "SO" : "", f.storFlag ? "STOR" : "", f.rrFlag ? "RR" : "", f.deemedBoFlag ? "deemed" : ""].filter(Boolean).join(" ")];
+    });
+    setTable("unit", ["Acceptance", "Issued", "Applies", "Instructed MW", "Flags"], accRows.length ? accRows : [["–", "", "No acceptances this day", "", ""]]);
+  }
+
+  function setUnit(id, scroll) {
+    if (!id) return;
+    UID = id; document.getElementById("u-search").value = id;
+    if (scroll) document.getElementById("unit-explorer").scrollIntoView({ behavior: "smooth", block: "start" });
+    loadUnit();
+  }
+  function setUDay(day) {
+    const max = todayUk(); UDAY = day > max ? max : day;
+    const inp = document.getElementById("u-day"); inp.value = UDAY; inp.max = max;
+    document.getElementById("u-next").disabled = UDAY >= max;
+    loadUnit();
+  }
+  async function initUnits() {
+    await loadUnits();
+    const first = params.get("unit") || (S && S.top["7"].units[0] && S.top["7"].units[0].name) || (UNITS[0] && UNITS[0][0]);
+    UDAY = params.get("day") || addDay(todayUk(), -1);
+    const inp = document.getElementById("u-day"); inp.value = UDAY; inp.max = todayUk();
+    setUnit(first, params.has("unit") && location.hash === "#unit-explorer");
+  }
+  const search = document.getElementById("u-search");
+  search.addEventListener("change", () => {
+    const v = search.value.trim(); if (!v) return;
+    const up = v.toUpperCase();
+    const hit = uMap.has(v) ? v : (UNITS || []).find((u) => u[0].toUpperCase() === up || u[0].toUpperCase().endsWith("_" + up) ||
+      (u[1] && u[1].toLowerCase().includes(v.toLowerCase())))?.[0];
+    if (hit) setUnit(hit); else document.getElementById("u-status").textContent = `No BM unit matches “${v}”.`;
+  });
+  document.getElementById("u-day").addEventListener("change", (e) => e.target.value && setUDay(e.target.value));
+  document.getElementById("u-prev").addEventListener("click", () => setUDay(addDay(UDAY, -1)));
+  document.getElementById("u-next").addEventListener("click", () => setUDay(addDay(UDAY, 1)));
+  document.getElementById("t-units").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-unit]"); if (tr) setUnit(tr.dataset.unit, true); });
 
   // ---------- table view ----------
   const tables = {};
@@ -425,6 +645,7 @@
       const atLatest = !DAY || DAY === S.stack_dates[S.stack_dates.length - 1];
       fillDays();
       if (first || atLatest) { delete cache[DAY]; await loadDay(DAY, !first); }
+      if (first) initUnits();
       document.getElementById("meta").textContent = `Updated ${new Date(S.generated_at).toLocaleString("en-GB", { timeZone: TZ, dateStyle: "medium", timeStyle: "short" })} (UK time)`;
       document.getElementById("footer").innerHTML = `${S.attribution.join(" · ")}. ${S.notes.join(" ")}`;
     } catch (e) { showError(e); }
@@ -434,8 +655,11 @@
   charts.daily = echarts.init(document.getElementById("c-daily"));
   charts.setter = echarts.init(document.getElementById("c-setter"));
   charts.setterHour = echarts.init(document.getElementById("c-setter-hour"));
+  charts.unitMw = echarts.init(document.getElementById("c-unit-mw"));
+  charts.unitBo = echarts.init(document.getElementById("c-unit-bo"));
+  echarts.connect([charts.unitMw, charts.unitBo]);
   window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); drawSetters(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); drawSetters(); drawUnit(); });
   load(true);
   setInterval(() => load(false), (cfg.REFRESH_MINUTES || 5) * 60e3);
 })();

@@ -109,6 +109,12 @@ technology of the accepted action(s) carrying the PAR volume (the last MWh left 
 MWh is split, the technology with most of it wins. The file is updated incrementally (last 2 days recomputed each run);
 bump `SETTER_VERSION` in `export_bm.py` after changing the technology mapping to rebuild it from scratch.
 
+**Unit explorer.** The bottom of the Balancing tab shows one BM unit for one settlement day: PN, MEL/MIL, the level after
+accepted bids and offers (rebuilt from BOALF, latest acceptance wins from its start time), submitted bid-offer prices, and the
+day's indicative volumes and cashflows. The page fetches this live from the Elexon API in the browser (the API allows
+cross-origin requests), so none of it is stored. `gbdash export` only writes the search list, `web/bm/units.json`. Link to a
+unit with `balancing.html?unit=T_SEAB-1&day=2026-12-17#unit-explorer`.
+
 **Batteries** have no fuel type in Elexon's reference data. `tech_of` picks them out by unit name ("battery", "BESS",
 "storage"), lead party, and unit codes of the form `T_xxxxB-n` / `E_xxxxB-n`. It is a best-effort heuristic, so some batteries
 may still show as Other.
