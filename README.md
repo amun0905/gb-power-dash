@@ -119,6 +119,11 @@ unit with `balancing.html?unit=T_SEAB-1&day=2026-12-17#unit-explorer`.
 "storage"), lead party, and unit codes of the form `T_xxxxB-n` / `E_xxxxB-n`. It is a best-effort heuristic, so some batteries
 may still show as Other.
 
+## Guide tab (`site/guide.html`)
+
+A static, hand-written guide to the GB power market. It loads no data. When adding a section, give its heading an `id` and add a
+matching link to the contents list at the top of the file; `guide.html#balancing-mechanism` style links go straight to a section.
+
 ## Website (`site/`)
 
 A static page (`site/index.html` with ECharts) that reads `web/overview.json` from the bucket.

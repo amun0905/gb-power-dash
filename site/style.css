@@ -94,4 +94,5 @@
   nav.tabs a { color: var(--text-secondary); text-decoration: none; font-size: 13.5px; padding: 6px 10px; border-radius: 6px; }
   nav.tabs a:hover { background: var(--grid); }
   nav.tabs a[aria-current="page"] { color: var(--text-primary); background: var(--grid); font-weight: 600; }
+  @media (max-width: 560px) { nav.tabs { gap: 0; } nav.tabs a { font-size: 13px; padding: 6px 7px; } }
   .muted-chip { color: var(--text-muted); font-size: 11.5px; }
