@@ -51,8 +51,14 @@ def _ingest(spec: DatasetSpec, store: Store, client, start: datetime, end: datet
 
 def update(spec: DatasetSpec, store: Store, client=None, now: datetime | None = None) -> dict:
     """Bring a dataset up to date, re-fetching `lookback_days` to capture revisions."""
-    client = client or get_client(spec.source)
     now = now or utcnow()
+    every = spec.options.get("refresh_hours")
+    if every:
+        m = store.manifest(spec)
+        if m and m.get("updated_at") and now - datetime.fromisoformat(m["updated_at"]) < timedelta(hours=float(every)):
+            log.info("%s: refreshed less than %s h ago, skipping", spec.name, every)
+            return {"incoming": 0, "inserted": 0, "updated_or_same": 0, "skipped": True}
+    client = client or get_client(spec.source)
     latest = store.latest_time(spec)
     if latest is None:
         start = max(now - timedelta(days=BOOTSTRAP_DAYS),

@@ -12,6 +12,10 @@ several resources:
   options.kind = cm_capacity  Capacity Market obligations awarded per auction and primary fuel type. Summed on
                               NESO's side from the CM Register's CMU table; read whole.
 
+NESO asks API users to keep to at most two Datastore requests a minute (and one catalogue request a second), so SQL
+calls are spaced MIN_SQL_INTERVAL_S apart, and only the EAC resources whose financial year overlaps the window are
+queried. The Capacity Market tables only need refreshing daily (options.refresh_hours in config/datasets.yaml).
+
 Capacity Market rows carry startTime = 1 October of the delivery year (the start of the CM delivery year), so
 they fit the store's time-partitioned layout.
 """
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import datetime
 from typing import Iterator
 
@@ -32,6 +37,7 @@ log = logging.getLogger(__name__)
 API = "https://api.neso.energy/api/3/action"
 
 EAC_PACKAGE = "eac-auction-results"
+MIN_SQL_INTERVAL_S = 31.0          # NESO guidance: max 2 Datastore requests per minute
 CM_PACKAGE = "capacity-market-register"
 
 
@@ -44,10 +50,23 @@ def parse_auction_name(name: str) -> tuple[pd.Timestamp | None, str | None, str 
     return pd.Timestamp(year=y, month=10, day=1, tz="UTC"), m.group(3).strip(), f"{y}/{m.group(2)}"
 
 
+def fy_range(resource_name: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+    """'... Results Summary FY2025 (Archive)' covers 1 Apr 2025 - 1 Apr 2026 (UK financial year, in UTC with a
+    day of slack either side). The current, unnamed resource returns None: it is always queried."""
+    m = re.search(r"FY\s?(\d{4})", resource_name)
+    if not m:
+        return None
+    y = int(m.group(1))
+    return pd.Timestamp(year=y, month=3, day=31, tz="UTC"), pd.Timestamp(year=y + 1, month=4, day=2, tz="UTC")
+
+
 class NesoSqlClient:
-    def __init__(self, session=None, timeout: float = 120):
+    _last_sql = 0.0                     # shared by every client in the process
+
+    def __init__(self, session=None, timeout: float = 120, min_interval: float = MIN_SQL_INTERVAL_S):
         self.session = session or make_session()
         self.timeout = timeout
+        self.min_interval = min_interval
         self._resources: dict[str, list[dict]] = {}
 
     # ------------------------------------------------------------------ http
@@ -61,7 +80,14 @@ class NesoSqlClient:
         return body["result"]
 
     def sql(self, query: str) -> pd.DataFrame:
-        rows = self._get("datastore_search_sql", sql=query).get("records", [])
+        wait = NesoSqlClient._last_sql + self.min_interval - time.monotonic()
+        if wait > 0 and NesoSqlClient._last_sql:
+            log.info("NESO Datastore: waiting %.0f s (max 2 requests a minute)", wait)
+            time.sleep(wait)
+        try:
+            rows = self._get("datastore_search_sql", sql=query).get("records", [])
+        finally:
+            NesoSqlClient._last_sql = time.monotonic()
         return pd.DataFrame(rows).drop(columns=["_full_text"], errors="ignore")
 
     def resources(self, package: str) -> list[dict]:
@@ -95,9 +121,12 @@ class NesoSqlClient:
                if re.search(r"results summary", r["name"], re.I) and not re.search(r"daily", r["name"], re.I)]
         if not res:
             raise RuntimeError(f"No 'Results Summary' resources in NESO dataset {EAC_PACKAGE}")
-        lo = pd.Timestamp(start).tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%S")
-        hi = pd.Timestamp(end).tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%S")
+        t0, t1 = pd.Timestamp(start).tz_convert("UTC"), pd.Timestamp(end).tz_convert("UTC")
+        lo, hi = t0.strftime("%Y-%m-%dT%H:%M:%S"), t1.strftime("%Y-%m-%dT%H:%M:%S")
         for r in res:
+            span = fy_range(r["name"])
+            if span and (t1 <= span[0] or t0 >= span[1]):
+                continue                     # archive for a financial year outside the window
             df = self.sql(
                 'SELECT "deliveryStart","deliveryEnd","auctionProduct","serviceType","clearedVolume","clearingPrice",'
                 f'"auctionID" FROM "{r["id"]}" WHERE "deliveryStart" >= \'{lo}\' AND "deliveryStart" < \'{hi}\'')

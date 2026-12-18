@@ -286,6 +286,7 @@ datasets:
     max_staleness_hours: 100000   # whole table re-read each run; time is the delivery year, so never "stale"
     options:
       kind: cm_auctions
+      refresh_hours: 20         # changes a few times a year; NESO asks for few Datastore requests
     columns:
       startTime: datetime
       auction: str
@@ -310,6 +311,7 @@ datasets:
     max_staleness_hours: 100000
     options:
       kind: cm_capacity
+      refresh_hours: 20
       replace_groups: [auction]
     columns:
       startTime: datetime

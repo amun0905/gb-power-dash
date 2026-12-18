@@ -11,7 +11,8 @@ import responses
 
 from gbdash.export_flex import (arbitrage_revenue, bm_revenue, cm_revenue, service_revenue, write_flex)
 from gbdash.registry import load_registry
-from gbdash.sources.neso_sql import API, NesoSqlClient, parse_auction_name
+from gbdash.pipeline import update
+from gbdash.sources.neso_sql import API, NesoSqlClient, fy_range, parse_auction_name
 from gbdash.storage import Store
 from gbdash.transform import normalise
 
@@ -57,10 +58,16 @@ def test_eac_queries_every_summary_resource_but_not_the_daily_copy():
     ])
     responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": eac_rows()}})
     responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": []}})
-    frames = list(NesoSqlClient().fetch(REG["as_auctions"], datetime(2026, 12, 18, tzinfo=UTC), datetime(2026, 12, 21, tzinfo=UTC)))
+    client = NesoSqlClient(min_interval=0)
+    frames = list(client.fetch(REG["as_auctions"], datetime(2026, 3, 30, tzinfo=UTC), datetime(2026, 4, 2, tzinfo=UTC)))
     sqls = [sql_of(c) for c in responses.calls if "datastore_search_sql" in c.request.url]
     assert len(sqls) == 2 and '"cur"' in sqls[0] and '"fy25"' in sqls[1]
-    assert "'2026-12-18T00:00:00'" in sqls[0] and "'2026-12-21T00:00:00'" in sqls[0]
+    # a window inside the current financial year only queries the current resource
+    responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": eac_rows()}})
+    frames = list(client.fetch(REG["as_auctions"], datetime(2026, 12, 18, tzinfo=UTC), datetime(2026, 12, 21, tzinfo=UTC)))
+    sqls = [sql_of(c) for c in responses.calls if "datastore_search_sql" in c.request.url]
+    assert len(sqls) == 3 and '"cur"' in sqls[2]
+    assert "'2026-12-18T00:00:00'" in sqls[2] and "'2026-12-21T00:00:00'" in sqls[2]
     df = normalise(frames[0], REG["as_auctions"])
     assert len(df) == 12 and df.startTime.min() == pd.Timestamp("2026-12-18T23:00Z")      # times are UTC
     assert df.loc[(df["product"] == "DCH") & (df.startTime == pd.Timestamp("2026-12-19T03:00Z")), "price"].item() == 4.0
@@ -78,7 +85,7 @@ def test_cm_auctions_join_storage_derating():
     responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": [
         {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "c": "Storage (Duration 2h)", "d": "0.2231"},
         {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "c": "Storage (Duration 4h)", "d": "0.4461"}]}})
-    df = normalise(next(NesoSqlClient().fetch(REG["cm_auctions"], None, None)), REG["cm_auctions"])
+    df = normalise(next(NesoSqlClient(min_interval=0).fetch(REG["cm_auctions"], None, None)), REG["cm_auctions"])
     r = df.set_index("auction").loc["2029-30 (T-4) Four Year Ahead Capacity Auction"]
     assert r.clearingPrice == 27.1 and r.derate2h == 0.2231 and pd.isna(r.derate1h) and r.auctionType == "T-4"
     assert r.startTime == pd.Timestamp("2029-10-01", tz="UTC") and len(df) == 2
@@ -92,7 +99,7 @@ def test_cm_capacity_uses_awarded_obligation_by_fuel():
     responses.add(responses.GET, f"{API}/datastore_search_sql", json={"success": True, "result": {"records": [
         {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "f": "Gas", "mw": "11112.028", "n": "175"},
         {"a": "2029-30 (T-4) Four Year Ahead Capacity Auction", "f": None, "mw": "50", "n": "3"}]}})
-    df = normalise(next(NesoSqlClient().fetch(REG["cm_capacity"], None, None)), REG["cm_capacity"])
+    df = normalise(next(NesoSqlClient(min_interval=0).fetch(REG["cm_capacity"], None, None)), REG["cm_capacity"])
     assert '"cmu"' in sql_of(responses.calls[-1]) and "Awarded\" = 'Yes'" in sql_of(responses.calls[-1])
     assert sorted(df.fuel) == ["Gas", "Not stated"] and df.obligationMW.sum() == pytest.approx(11162.028)
 
@@ -163,3 +170,29 @@ def test_write_flex_end_to_end(tmp_path):
     assert au["mixMW"] == {"Gas": 20000, "Battery": 3000, "Renewables & waste": 600} and au["derate"]["2h"] == 0.2231
     assert saved["services"]["daily"]["DCH"]["price"] == [pytest.approx(sum(DC_PRICES["DCH"]) / 6, abs=0.01)]
     assert out["services"]["latestDeliveryDay"] == "2026-12-19"
+
+
+def test_fy_range_and_sql_spacing(monkeypatch):
+    assert fy_range("NESO Response-Reserve Results Summary FY2025 (Archive)")[0] == pd.Timestamp("2025-03-31", tz="UTC")
+    assert fy_range("NESO Response-Reserve Results Summary") is None
+    slept = []
+    monkeypatch.setattr("gbdash.sources.neso_sql.time.sleep", lambda s: slept.append(s))
+    NesoSqlClient._last_sql = 0.0
+    client = NesoSqlClient(min_interval=31)
+    client._get = lambda action, **kw: {"records": []}
+    client.sql("select 1"); client.sql("select 2")
+    assert len(slept) == 1 and 29 < slept[0] <= 31
+
+
+def test_cm_tables_refresh_at_most_daily(tmp_path):
+    store = Store(str(tmp_path))
+    calls = []
+
+    class Fake:
+        def fetch(self, spec, start, end):
+            calls.append(1)
+            yield pd.DataFrame([{"startTime": "2029-10-01T00:00Z", "auction": "2029-30 (T-4) Four Year Ahead Capacity Auction",
+                                 "auctionType": "T-4", "deliveryYear": "2029/30", "clearingPrice": 27.1}])
+    update(REG["cm_auctions"], store, client=Fake(), now=datetime(2026, 12, 18, 10, tzinfo=UTC))
+    assert update(REG["cm_auctions"], store, client=Fake(), now=datetime(2026, 12, 18, 10, 30, tzinfo=UTC)).get("skipped")
+    assert len(calls) == 1
