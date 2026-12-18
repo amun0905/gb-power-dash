@@ -140,6 +140,25 @@ def test_bm_revenue_per_mw_of_battery_fleet():
     assert mw == 100 and n == 2
     assert per_mw.loc["2026-12-17"] == pytest.approx(25.0) and per_mw.loc["2026-12-18"] == 0
 
+    # valuing energy at the market price: an offer of 10 MWh paid £3,000 at a £200 market is a £1,000 margin;
+    # a bid taking in 5 MWh for which the battery pays £500 (£100/MWh) is worth 5 x £200 - £500 = £500
+    cash = cash.assign(side=["offer", "bid", "offer", "offer"])
+    vol = pd.DataFrame({"startTime": cash.startTime[:2], "bmUnit": ["T_PINFB-1", "E_ARNKB-2"], "side": ["offer", "bid"],
+                        "totalVolumeAccepted": [10.0, -5.0]})
+    ref = pd.Series(200.0, index=pd.to_datetime(["2026-12-17T10:00Z", "2026-12-17T11:00Z"]))
+    per_mw, _, _ = bm_revenue(cash, units, vol, ref)
+    assert per_mw.loc["2026-12-17"] == pytest.approx((1000 + 500) / 100)
+
+
+def test_reference_price_prefers_mip_then_day_ahead():
+    from gbdash.export_flex import reference_price
+    mid = pd.DataFrame({"startTime": pd.to_datetime(["2026-12-17T10:00Z"]), "price": [90.0], "volume": [100.0]})
+    da = pd.DataFrame({"startTime": pd.to_datetime(["2026-12-17T10:00Z", "2026-12-17T11:00Z"]), "price": [80.0, 70.0]})
+    ref = reference_price(mid, da)
+    assert ref.loc[pd.Timestamp("2026-12-17T10:00Z")] == 90.0           # MIP wins
+    assert ref.loc[pd.Timestamp("2026-12-17T10:30Z")] == 80.0           # hourly day-ahead covers both half hours
+    assert ref.loc[pd.Timestamp("2026-12-17T11:30Z")] == 70.0
+
 
 def test_cm_revenue_uses_t4_for_the_delivery_year():
     cm = pd.DataFrame({"startTime": pd.to_datetime(["2026-10-01", "2025-10-01", "2026-10-01"], utc=True),

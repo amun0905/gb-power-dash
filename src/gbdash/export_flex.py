@@ -13,8 +13,11 @@ Battery streams (£ per MW per day; each assumes the battery does only that one 
   Wholesale arbitrage                             GB day-ahead (N2EX hourly): one full cycle a day, charge in the two
                                                   cheapest hours, discharge in the two dearest, 88 % round trip,
                                                   perfect foresight
-  Balancing Mechanism                             realised: net BM cashflow of all battery BM units / their combined
-                                                  generation capacity (fleet average, so it includes idle units)
+  Balancing Mechanism                             realised margin of all battery BM units / their combined generation
+                                                  capacity (fleet average, so it includes idle units). Margin = BM cashflow
+                                                  minus the accepted energy valued at the half-hour's market price (MIP,
+                                                  else day-ahead): an offer earns its price above the market, a bid earns
+                                                  the market value of the energy the battery takes in, less what it pays
   Capacity Market                                 T-4 clearing price for that delivery year x the 2-hour storage
                                                   de-rating factor, spread evenly over the year
 """
@@ -114,8 +117,25 @@ def arbitrage_revenue(da: pd.DataFrame) -> pd.Series:
     return d.groupby("day").price.apply(one)
 
 
-def bm_revenue(cash: pd.DataFrame, units: pd.DataFrame) -> tuple[pd.Series, float, int]:
-    """Net BM cashflow of battery units per MW of battery capacity, per settlement day."""
+def reference_price(mid: pd.DataFrame, da: pd.DataFrame) -> pd.Series:
+    """Half-hourly market price to value BM energy at: the MIP, falling back to the hourly day-ahead price."""
+    from .mip import mip_series
+    ref = mip_series(mid)
+    if not da.empty:
+        hourly = da.dropna(subset=["price"]).set_index("startTime").price
+        halves = pd.concat([hourly, hourly.set_axis(hourly.index + pd.Timedelta(minutes=30))]).sort_index()
+        halves = halves[~halves.index.duplicated()]
+        ref = ref.combine_first(halves)
+    return ref
+
+
+def bm_revenue(cash: pd.DataFrame, units: pd.DataFrame, vol: pd.DataFrame | None = None,
+               ref: pd.Series | None = None) -> tuple[pd.Series, float, int]:
+    """Battery fleet BM margin per MW of battery capacity, per settlement day.
+
+    margin = cashflow - accepted MWh x reference price, per unit, half hour and side. For an offer (MWh > 0, paid to
+    the unit) that is the premium over the market; for a bid (MWh < 0, usually paid by the unit) it is the market value
+    of the energy taken in less the bid paid. Without volumes or prices it falls back to the plain cashflow."""
     if cash.empty or units.empty:
         return pd.Series(dtype=float), 0.0, 0
     tmap = tech_map(units)
@@ -125,8 +145,18 @@ def bm_revenue(cash: pd.DataFrame, units: pd.DataFrame) -> tuple[pd.Series, floa
     mw = float(bat.cap.sum())
     if mw <= 0:
         return pd.Series(dtype=float), 0.0, 0
-    c = cash[cash.bmUnit.isin(set(bat.elexonBmUnit))]
-    per_day = c.assign(day=_day(c.startTime)).groupby("day").totalCashflow.sum() / mw
+    ids = set(bat.elexonBmUnit)
+    c = cash[cash.bmUnit.isin(ids)]
+    c = (c if "side" in c else c.assign(side="all"))[["startTime", "bmUnit", "side", "totalCashflow"]]
+    if vol is not None and not vol.empty and ref is not None and not ref.empty:
+        v = vol[vol.bmUnit.isin(ids)][["startTime", "bmUnit", "side", "totalVolumeAccepted"]]
+        c = c.merge(v, on=["startTime", "bmUnit", "side"], how="outer")
+        c["totalCashflow"] = c.totalCashflow.fillna(0.0)
+        price = c.startTime.map(ref)
+        c["value"] = c.totalCashflow - (c.totalVolumeAccepted.fillna(0.0) * price).fillna(0.0)
+    else:
+        c = c.assign(value=c.totalCashflow)
+    per_day = c.assign(day=_day(c.startTime)).groupby("day").value.sum() / mw
     # days with no BM data at all must stay empty rather than 0
     have = set(_day(cash.startTime))
     return per_day.reindex(sorted(have)).fillna(0.0), mw, len(bat)
@@ -177,13 +207,15 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFra
     end = now + pd.Timedelta(days=2)
     read = lambda name, s=start, e=end: store.read(registry[name], s, e) if name in registry else pd.DataFrame()
     auctions, da, cash = read("as_auctions"), read("da_gb_n2ex"), read("bm_cashflows")
+    vol = read("bm_volumes")
+    mid = read("market_index_mid", cash.startTime.min() if not cash.empty else start)
     cm, cap = read("cm_auctions", None, None), read("cm_capacity", None, None)
     if units is None:
         units = load_bmunits(store) if not cash.empty else pd.DataFrame()
 
     svc = service_revenue(auctions)
     arb = arbitrage_revenue(da)
-    bm, bat_mw, bat_n = bm_revenue(cash, units)
+    bm, bat_mw, bat_n = bm_revenue(cash, units, vol, reference_price(mid, da))
     known = set(svc.index) | set(arb.index) | set(bm.index)
     if not known:
         days = []
