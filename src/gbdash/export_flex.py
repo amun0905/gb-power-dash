@@ -13,12 +13,13 @@ Battery streams (£ per MW per day; each assumes the battery does only that one 
   Wholesale arbitrage                             GB day-ahead (N2EX hourly): one full cycle a day, charge in the two
                                                   cheapest hours, discharge in the two dearest, 88 % round trip,
                                                   perfect foresight
-  Balancing Mechanism                             realised margin of all battery BM units / their combined generation
-                                                  capacity (fleet average, so it includes idle units). Margin = BM cashflow
+  BM, top quarter of batteries                    realised: each battery BM unit's margin per MW of its capacity, averaged
+                                                  over the best quarter of units that day (idle units count as 0; the fleet
+                                                  average is exported too). Margin = BM cashflow
                                                   minus the accepted energy valued at the half-hour's market price (MIP,
                                                   else day-ahead): an offer earns its price above the market, a bid earns
                                                   the market value of the energy the battery takes in, less what it pays
-  Capacity Market                                 T-4 clearing price for that delivery year x the 2-hour storage
+  Capacity Market (add-on)                        paid on top of the others: T-4 clearing price for that delivery year x the 2-hour storage
                                                   de-rating factor, spread evenly over the year
 """
 from __future__ import annotations
@@ -51,8 +52,14 @@ PRODUCTS = {
     "PBR": ("Balancing Reserve", "positive"), "NBR": ("Balancing Reserve", "negative"),
 }
 # Order = stacking/legend order, checked with the palette validator.
+BM_STREAM = "BM, top quarter of batteries"
+CM_STREAM = "Capacity Market (add-on)"
 STREAMS = ["Dynamic Containment", "Dynamic Moderation", "Dynamic Regulation", "Quick Reserve",
-           "Balancing Reserve", "Wholesale arbitrage", "Balancing Mechanism", "Capacity Market"]
+           "Balancing Reserve", "Wholesale arbitrage", BM_STREAM, CM_STREAM]
+# Price signals: what 1 MW earns at the market's own prices if it does that one thing all day (an upper bound).
+# Realised: what batteries actually made. Add-on: paid on top of whatever else the battery does.
+KIND = {s: "signal" for s in STREAMS} | {BM_STREAM: "realised", CM_STREAM: "addon"}
+TOP_SHARE = 0.25
 
 CM_FUEL_GROUPS = {
     "Gas": ["Gas"], "Interconnector": ["Interconnector"], "Nuclear": ["Nuclear"],
@@ -130,21 +137,24 @@ def reference_price(mid: pd.DataFrame, da: pd.DataFrame) -> pd.Series:
 
 
 def bm_revenue(cash: pd.DataFrame, units: pd.DataFrame, vol: pd.DataFrame | None = None,
-               ref: pd.Series | None = None) -> tuple[pd.Series, float, int]:
-    """Battery fleet BM margin per MW of battery capacity, per settlement day.
+               ref: pd.Series | None = None) -> tuple[pd.Series, float, int, pd.Series]:
+    """Battery BM margin per MW, per settlement day: (fleet average, fleet MW, units, top-quarter average).
+    The fleet average divides by the whole fleet's capacity; the top quarter is the mean of each unit's own margin per
+    MW over the best TOP_SHARE of battery units that day, idle units counting as zero.
 
     margin = cashflow - accepted MWh x reference price, per unit, half hour and side. For an offer (MWh > 0, paid to
     the unit) that is the premium over the market; for a bid (MWh < 0, usually paid by the unit) it is the market value
     of the energy taken in less the bid paid. Without volumes or prices it falls back to the plain cashflow."""
+    empty = pd.Series(dtype=float)
     if cash.empty or units.empty:
-        return pd.Series(dtype=float), 0.0, 0
+        return empty, 0.0, 0, empty
     tmap = tech_map(units)
     cap = pd.to_numeric(units.get("generationCapacity"), errors="coerce")
     bat = units.assign(cap=cap)[[tmap.get(u) == "Battery" for u in units.elexonBmUnit]]
     bat = bat[bat.cap > 0]
     mw = float(bat.cap.sum())
     if mw <= 0:
-        return pd.Series(dtype=float), 0.0, 0
+        return empty, 0.0, 0, empty
     ids = set(bat.elexonBmUnit)
     c = cash[cash.bmUnit.isin(ids)]
     c = (c if "side" in c else c.assign(side="all"))[["startTime", "bmUnit", "side", "totalCashflow"]]
@@ -156,10 +166,16 @@ def bm_revenue(cash: pd.DataFrame, units: pd.DataFrame, vol: pd.DataFrame | None
         c["value"] = c.totalCashflow - (c.totalVolumeAccepted.fillna(0.0) * price).fillna(0.0)
     else:
         c = c.assign(value=c.totalCashflow)
-    per_day = c.assign(day=_day(c.startTime)).groupby("day").value.sum() / mw
+    c = c.assign(day=_day(c.startTime))
+    per_day = c.groupby("day").value.sum() / mw
     # days with no BM data at all must stay empty rather than 0
-    have = set(_day(cash.startTime))
-    return per_day.reindex(sorted(have)).fillna(0.0), mw, len(bat)
+    have = sorted(set(_day(cash.startTime)))
+    caps = bat.set_index("elexonBmUnit").cap
+    per_unit = (c.groupby(["day", "bmUnit"]).value.sum().unstack("bmUnit")
+                .reindex(index=have, columns=caps.index).fillna(0.0) / caps)
+    k = max(1, math.ceil(len(caps) * TOP_SHARE))
+    top = per_unit.apply(lambda r: r.nlargest(k).mean(), axis=1)
+    return per_day.reindex(have).fillna(0.0), mw, len(bat), top
 
 
 def cm_revenue(cm: pd.DataFrame, days: list[str]) -> pd.Series:
@@ -215,8 +231,8 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFra
 
     svc = service_revenue(auctions)
     arb = arbitrage_revenue(da)
-    bm, bat_mw, bat_n = bm_revenue(cash, units, vol, reference_price(mid, da))
-    known = set(svc.index) | set(arb.index) | set(bm.index)
+    bm_fleet, bat_mw, bat_n, bm_top = bm_revenue(cash, units, vol, reference_price(mid, da))
+    known = set(svc.index) | set(arb.index) | set(bm_top.index)
     if not known:
         days = []
     else:
@@ -227,8 +243,8 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFra
     for s in STREAMS[:5]:
         streams[s] = _series(svc[s], days) if s in svc else [None] * len(days)
     streams["Wholesale arbitrage"] = _series(arb, days)
-    streams["Balancing Mechanism"] = _series(bm, days)
-    streams["Capacity Market"] = _series(cmr, days)
+    streams[BM_STREAM] = _series(bm_top, days)
+    streams[CM_STREAM] = _series(cmr, days)
 
     # ancillary-service prices and volumes per product: daily averages (volume-weighted by hours)
     svc_daily = {}
@@ -252,9 +268,10 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFra
         "updated": now.isoformat(),
         "days": days,
         "battery": {
-            "streams": streams, "order": STREAMS,
+            "streams": streams, "order": STREAMS, "kind": KIND,
+            "bmFleetAverage": _series(bm_fleet, days),
             "assumptions": {"durationHours": DURATION_H, "roundTrip": ROUND_TRIP,
-                            "bmFleetMW": round(bat_mw), "bmFleetUnits": bat_n},
+                            "bmFleetMW": round(bat_mw), "bmFleetUnits": bat_n, "bmTopShare": TOP_SHARE},
         },
         "services": {
             "products": {p: {"service": s, "direction": d} for p, (s, d) in PRODUCTS.items() if p in svc_daily},

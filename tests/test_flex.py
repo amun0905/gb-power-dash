@@ -136,8 +136,10 @@ def test_bm_revenue_per_mw_of_battery_fleet():
                           "leadPartyName": ["Zenobe", "Flexitricity", "Triton"], "generationCapacity": ["60", "40", "400"]})
     cash = pd.DataFrame({"startTime": pd.to_datetime(["2026-12-17T10:00Z", "2026-12-17T11:00Z", "2026-12-17T12:00Z", "2026-12-18T12:00Z"]),
                          "bmUnit": ["T_PINFB-1", "E_ARNKB-2", "T_SEAB-1", "T_SEAB-1"], "totalCashflow": [3000.0, -500.0, 99999.0, 5.0]})
-    per_mw, mw, n = bm_revenue(cash, units)
+    per_mw, mw, n, top = bm_revenue(cash, units)
     assert mw == 100 and n == 2
+    # top quarter of 2 units = the best unit: T_PINFB-1 made £3,000 on 60 MW
+    assert top.loc["2026-12-17"] == pytest.approx(50.0) and top.loc["2026-12-18"] == 0
     assert per_mw.loc["2026-12-17"] == pytest.approx(25.0) and per_mw.loc["2026-12-18"] == 0
 
     # valuing energy at the market price: an offer of 10 MWh paid £3,000 at a £200 market is a £1,000 margin;
@@ -146,7 +148,7 @@ def test_bm_revenue_per_mw_of_battery_fleet():
     vol = pd.DataFrame({"startTime": cash.startTime[:2], "bmUnit": ["T_PINFB-1", "E_ARNKB-2"], "side": ["offer", "bid"],
                         "totalVolumeAccepted": [10.0, -5.0]})
     ref = pd.Series(200.0, index=pd.to_datetime(["2026-12-17T10:00Z", "2026-12-17T11:00Z"]))
-    per_mw, _, _ = bm_revenue(cash, units, vol, ref)
+    per_mw, _, _, _ = bm_revenue(cash, units, vol, ref)
     assert per_mw.loc["2026-12-17"] == pytest.approx((1000 + 500) / 100)
 
 
@@ -183,7 +185,8 @@ def test_write_flex_end_to_end(tmp_path):
         saved = json.loads(f.read())
     assert saved["days"] == ["2026-12-19"]
     assert saved["battery"]["streams"]["Dynamic Containment"] == [pytest.approx(4 * 18.12, abs=0.05)]
-    assert saved["battery"]["streams"]["Capacity Market"] == [pytest.approx(63 * 1000 * 0.2231 / 365, abs=0.05)]
+    assert saved["battery"]["kind"]["Capacity Market (add-on)"] == "addon"
+    assert saved["battery"]["streams"]["Capacity Market (add-on)"] == [pytest.approx(63 * 1000 * 0.2231 / 365, abs=0.05)]
     assert saved["battery"]["streams"]["Wholesale arbitrage"] == [None]
     au = saved["cm"]["auctions"][0]
     assert au["mixMW"] == {"Gas": 20000, "Battery": 3000, "Renewables & waste": 600} and au["derate"]["2h"] == 0.2231
