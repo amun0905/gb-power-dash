@@ -101,6 +101,29 @@ datasets:
       systemBuyPrice: float
       netImbalanceVolume: float
 
+  derated_margin:
+    description: NESO forecast de-rated margin (MW) and loss-of-load probability per half hour, at 1, 2, 4, 8 and 12 hours ahead
+    source: elexon
+    path: /forecast/system/loss-of-load
+    query: window
+    params: {from: from, to: to}
+    time_column: startTime
+    keys: [startTime, forecastHorizon]
+    version_column: publishTime
+    chunk_days: 7              # the API allows at most 7 days per request
+    lookback_days: 1
+    horizon_days: 1            # forecasts for the next 12 hours
+    start: "2026-09-01"
+    max_staleness_hours: 3
+    columns:
+      startTime: datetime
+      publishTime: datetime
+      settlementDate: date
+      settlementPeriod: int
+      forecastHorizon: int
+      deratedMargin: float
+      lossOfLoadProbability: float
+
   # ---------------- day-ahead prices ----------------
 
   da_gb_n2ex:

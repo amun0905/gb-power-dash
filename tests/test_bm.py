@@ -201,3 +201,16 @@ def test_price_setters_file_is_incremental(tmp_path):
     with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
         rows = json.loads(f.read())["rows"]
     assert rows[0] == [hh - 480, 0, 1, 50.0] and rows[1][0] == hh and len(rows) == 2
+
+
+def test_margin_rows_use_shortest_lead_time():
+    from gbdash.export_bm import margin_rows
+    t = pd.Timestamp("2026-12-17T17:00Z")
+    margin = pd.DataFrame({"startTime": [t, t, t + pd.Timedelta(minutes=30)], "forecastHorizon": [12, 1, 4],
+                           "deratedMargin": [9000.0, 7500.4, 8000.0], "lossOfLoadProbability": [0.0, 0.001, 0.0]})
+    prices = pd.DataFrame({"startTime": [t], "systemSellPrice": [178.13]})
+    rows = margin_rows(margin, prices)
+    hh = int(t.timestamp() // 1800)
+    assert rows[0] == [hh, 7500, 0.001, 1, 178.13]          # 1-hour-ahead forecast wins over 12-hour
+    assert rows[1] == [hh + 1, 8000, 0.0, 4, None]          # upcoming period: latest available forecast, no price yet
+    assert margin_rows(pd.DataFrame(), prices) == []

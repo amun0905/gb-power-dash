@@ -38,7 +38,9 @@
   @media (max-width: 1100px) { .unitstats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   .unithead { font-size: 13px; color: var(--text-secondary); } .unithead b { color: var(--text-primary); font-size: 15px; }
   .chart.short { height: 240px; }
-  .chart.mw { height: 340px; } .chart.bo { height: 230px; }
+  .chart.mw { height: 340px; }
+  h3.sub { margin: 8px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+  [data-card="margin"].show-table h3.sub { display: none; } .chart.bo { height: 230px; }
   table.rank tr.pick { cursor: pointer; } table.rank tr.pick:hover td { background: var(--grid); }
   [data-card="unit"].show-table h3, [data-card="unit"].show-table #u-legend { display: none; }
   details.browse { margin: 8px 0 4px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
@@ -105,6 +107,25 @@
         offers when the system is short, bids when it is long. If that MWh is split between actions, the technology with most of it is credited.
         None = no action left after tagging, so the price came from the default rule. Batteries are identified from unit names and codes, so a few may sit in Other.
         Hover for the average price each technology set.</p>
+    </article>
+
+    <article class="card span-12" data-card="margin">
+      <div class="card-head"><h2>System margin and imbalance price</h2><span class="unit" id="margin-unit">per half hour</span>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Range" id="mrange">
+            <button data-r="7" aria-pressed="true">7d</button><button data-r="30">30d</button><button data-r="90">90d</button><button data-r="all">All</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <h3 class="sub">De-rated margin (GW): spare capacity above expected demand, forecast by NESO</h3>
+      <div class="chart short" id="c-margin"></div>
+      <h3 class="sub">Imbalance price (£/MWh)</h3>
+      <div class="chart short" id="c-margin-price"></div>
+      <div class="table-wrap"></div>
+      <p class="note">De-rated margin = available capacity, discounted for how reliably each technology turns up, minus expected demand: the lower it is, the tighter
+        the system. Each half hour uses NESO's forecast from one hour ahead (periods in the next few hours show the latest longer-range forecast, drawn dashed).
+        Loss-of-load probability is shown on hover. Source: Elexon BMRS (NESO loss-of-load probability and de-rated margin forecasts).</p>
     </article>
 
     <article class="card span-12" data-card="daily">
@@ -699,6 +720,48 @@
     setTable("batbm", ["Day", "Best quarter £/MW", "Fleet average £/MW"], x.map((d, i) => [fmtDay(d), gbp(top[i], 1), gbp(fleet[i], 1)]).reverse());
   }
 
+  // ---------- de-rated margin ----------
+  let MG = null, MRANGE = "7";
+  async function loadMargin() { MG = await getJson(`${BASE}margin.json`); }
+  function drawMargin() {
+    if (!MG || !MG.rows.length) return;
+    const rows = MG.rows, last = rows[rows.length - 1][0];
+    const from = MRANGE === "all" ? -Infinity : last - (+MRANGE) * 48;
+    const r = rows.filter((x) => x[0] > from);
+    const t = (x) => x[0] * 1800e3;
+    const fc = r.findIndex((x) => x[3] > 1);                     // first period still on a longer-range forecast
+    const firm = r.map((x, i) => [t(x), fc >= 0 && i > fc ? null : x[1] / 1000]);
+    const ahead = r.map((x, i) => [t(x), fc >= 0 && i >= fc ? x[1] / 1000 : null]);
+    const price = r.map((x) => [t(x), x[4]]);
+    const lowest = r.filter((x) => x[3] === 1).reduce((m, x) => (!m || x[1] < m[1] ? x : m), null);
+    document.getElementById("margin-unit").textContent = lowest
+      ? `per half hour · tightest in range ${num(lowest[1] / 1000, 1)} GW on ${fmtDay(fmtUkDay.format(t(lowest)))} ${fmtHM.format(t(lowest))}` : "per half hour";
+    const axisX = { type: "time", axisLine: { lineStyle: { color: css("--grid") } }, splitLine: { show: false }, min: t(r[0]), max: t(r[r.length - 1]),
+                    axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true } };
+    const base = { animation: false, textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },
+                   grid: { left: 52, right: 12, top: 10, bottom: 26 } };
+    const tip = { trigger: "axis", transitionDuration: 0, confine: true, backgroundColor: css("--surface-1"), borderColor: css("--border"),
+      textStyle: { color: css("--text-primary"), fontSize: 12 }, formatter: (ps) => {
+        const ms = ps[0].value[0], x = r.find((y) => t(y) === ms); if (!x) return "";
+        return `<b>${fmtDay(fmtUkDay.format(ms))} ${fmtHM.format(ms)}</b><br>De-rated margin: <b>${num(x[1] / 1000, 2)} GW</b>` +
+          (x[3] > 1 ? ` <span style="color:${css("--text-muted")}">(${x[3]} h-ahead forecast)</span>` : "") +
+          `<br>Loss-of-load probability: <b>${x[2] == null ? "–" : x[2] === 0 ? "0" : x[2].toPrecision(2)}</b>` +
+          `<br>Imbalance price: <b>${x[4] == null ? "not yet published" : gbp(x[4], 2)}</b>`; } };
+    const cM = css("--accent"), cP = css("--price-sys");
+    charts.margin.setOption({ ...base, xAxis: axisX, tooltip: tip,
+      yAxis: { type: "value", min: 0, axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => v + " GW" }, splitLine: { lineStyle: { color: css("--grid") } } },
+      series: [
+        { name: "Margin", type: "line", data: firm, showSymbol: false, sampling: "lttb", lineStyle: { color: cM, width: 1.5 }, itemStyle: { color: cM },
+          areaStyle: { color: cM, opacity: 0.08 } },
+        { name: "Forecast", type: "line", data: ahead, showSymbol: false, lineStyle: { color: cM, width: 1.5, type: "dashed" }, itemStyle: { color: cM } },
+      ] }, true);
+    charts.marginPrice.setOption({ ...base, xAxis: axisX, tooltip: tip,
+      yAxis: { type: "value", scale: true, axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => "£" + v }, splitLine: { lineStyle: { color: css("--grid") } } },
+      series: [{ name: "Imbalance price", type: "line", data: price, showSymbol: false, sampling: "lttb", lineStyle: { color: cP, width: 1.5 }, itemStyle: { color: cP } }] }, true);
+    setTable("margin", ["Period", "De-rated margin GW", "Lead time h", "Loss-of-load probability", "Imbalance price £/MWh"],
+      r.slice().reverse().map((x) => [`${fmtDay(fmtUkDay.format(t(x)))} ${fmtHM.format(t(x))}`, num(x[1] / 1000, 2), x[3], x[2] ?? "–", x[4] == null ? "–" : gbp(x[4], 2)]));
+  }
+
   // ---------- table view ----------
   const tables = {};
   function setTable(key, head, rows) {
@@ -730,6 +793,7 @@
   seg("topdays", "t", (v) => { TOPD = v; }, drawTop);
   seg("ss", "s", (v) => { SS = v; }, drawSetters);
   seg("srange", "r", (v) => { SRANGE = v; }, drawSetters);
+  seg("mrange", "r", (v) => { MRANGE = v; }, drawMargin);
   document.getElementById("day").addEventListener("change", (e) => loadDay(e.target.value, true).catch(showError));
   document.getElementById("sp").addEventListener("change", (e) => { SPI = +e.target.value; SIDE = null; drawStack(); });
 
@@ -744,6 +808,7 @@
       document.getElementById("banner").style.display = "none";
       drawKpis(); drawDaily(); drawTop(); drawBatBm();
       loadSetters().then(drawSetters).catch((e) => console.warn("price setters:", e));
+      loadMargin().then(drawMargin).catch((e) => console.warn("margin:", e));
       const atLatest = !DAY || DAY === S.stack_dates[S.stack_dates.length - 1];
       fillDays();
       if (first || atLatest) { delete cache[DAY]; await loadDay(DAY, !first); }
@@ -758,11 +823,14 @@
   charts.batbm = echarts.init(document.getElementById("c-batbm"));
   charts.setter = echarts.init(document.getElementById("c-setter"));
   charts.setterHour = echarts.init(document.getElementById("c-setter-hour"));
+  charts.margin = echarts.init(document.getElementById("c-margin"));
+  charts.marginPrice = echarts.init(document.getElementById("c-margin-price"));
+  echarts.connect([charts.margin, charts.marginPrice]);
   charts.unitMw = echarts.init(document.getElementById("c-unit-mw"));
   charts.unitBo = echarts.init(document.getElementById("c-unit-bo"));
   echarts.connect([charts.unitMw, charts.unitBo]);
   window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); drawSetters(); drawUnit(); drawBatBm(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawStack(); drawDaily(); drawSetters(); drawUnit(); drawBatBm(); drawMargin(); });
   load(true);
   setInterval(() => load(false), (cfg.REFRESH_MINUTES || 5) * 60e3);
 })();

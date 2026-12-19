@@ -6,6 +6,8 @@ web/bm/stack/YYYY-MM-DD.json the imbalance price stack for each settlement perio
                              (only the last STACK_DAYS days are kept)
 web/bm/units.json            BM unit list for the unit explorer: code, name, lead party, technology, capacity,
                              and accepted MWh over the summary window (the page fetches unit detail from Elexon live)
+web/bm/margin.json           per settlement period: NESO's forecast de-rated margin and loss-of-load probability at the
+                             shortest lead time published, alongside the imbalance price
 web/bm/price_setters.json    for every settlement period since the start of the data: which technology's action
                              set the imbalance price (the PAR volume), on which side, and at what price
 """
@@ -319,6 +321,35 @@ def battery_bm(store: Store, registry: dict[str, DatasetSpec], units: pd.DataFra
     return {"top": as_list(top), "fleet": as_list(fleet), "fleetMW": round(mw), "units": n, "topShare": TOP_SHARE}
 
 
+def margin_rows(margin: pd.DataFrame, prices: pd.DataFrame) -> list[list]:
+    """[half-hours since epoch, de-rated margin MW, LoLP, lead time h, imbalance price] per settlement period.
+    Each period uses the forecast with the shortest lead time available (1 hour ahead once it is published), so
+    periods in the next few hours show the latest longer-range forecast."""
+    if margin.empty:
+        return []
+    m = (margin.dropna(subset=["deratedMargin"]).sort_values(["startTime", "forecastHorizon"])
+         .drop_duplicates("startTime"))
+    if not prices.empty:
+        p = prices[["startTime", "systemSellPrice"]].drop_duplicates("startTime")
+        m = m.merge(p, on="startTime", how="left")
+    else:
+        m = m.assign(systemSellPrice=None)
+    return [[int(r.startTime.timestamp() // 1800), _num(r.deratedMargin, 0), _num(r.lossOfLoadProbability, 4),
+             int(r.forecastHorizon), _num(r.systemSellPrice, 2)] for r in m.itertuples()]
+
+
+def write_margin(store: Store, registry: dict[str, DatasetSpec], now) -> int:
+    if "derated_margin" not in registry:
+        return 0
+    margin = store.read(registry["derated_margin"], None, now + pd.Timedelta(days=1))
+    prices = store.read(registry["system_prices"], margin.startTime.min() if not margin.empty else now, now + pd.Timedelta(days=1))
+    rows = margin_rows(margin, prices)
+    store.write_json(f"{store.root}/web/bm/margin.json", {
+        "fields": ["halfHourSinceEpoch", "deratedMarginMW", "lossOfLoadProbability", "leadTimeHours", "imbalancePrice"],
+        "rows": rows}, compact=True)
+    return len(rows)
+
+
 def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     units = load_bmunits(store)
@@ -328,6 +359,10 @@ def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     summary["price_setter_counts"] = setter_summary(setters["rows"], summary["dates"])
     write_units(store, units, tmap, summary.pop("_activity"))
     summary["battery_bm"] = battery_bm(store, registry, units, summary["dates"])
+    try:
+        write_margin(store, registry, now)
+    except Exception as e:                       # margin is optional: never block the rest of the balancing export
+        log.warning("margin export failed: %s", e)
 
     # stack files: write missing days within STACK_DAYS, always rewrite the most recent days, prune old
     today = now.tz_convert(TZ).normalize()

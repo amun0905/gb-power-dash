@@ -108,14 +108,15 @@
     <section class="item" id="day-ahead">
       <h3>Day-ahead auctions</h3>
       <p>These happen the day before delivery. Participants submit orders like “I am willing to generate 10MW from 17:00 to 18:00 tomorrow for a price of £80/MWh or higher”. The auction algorithm collects all the buy and sell orders for the following day, then decides a single clearing price for every hour by maximising total welfare. This decides whose orders are executed and whose aren’t, in a way that matches supply and demand for each hour.</p>
-      <p>GB has more than one of these auctions. Different exchanges run their own hourly auctions, each with its own clearing price, and there is also a half-hourly auction in the afternoon. By far the most active day-ahead auction in GB is the N2EX auction whose results are published by 10am every day.</p>
+      <p>GB has more than one of these auctions. Different exchanges run their own hourly auctions, each with its own clearing price, and there is also a half-hourly auction in the afternoon. By far the most active day-ahead auction is the N2EX auction whose results are published by 10am every day. These are therefore the prices used in this dashboard as day-ahead prices.</p>
       <p class="live"><a href="prices.html">See day-ahead prices on the Prices tab</a></p>
     </section>
 
     <section class="item" id="intraday">
       <h3>Intraday market</h3>
-      <p>Here participants can find counterparties to receive or deliver their power within the day. If you have not already bought or sold your power via forwards and futures or in the day-ahead auction, you can do it here. The granularity of the GB intraday market is half-hourly, and trading can continue up to 15 minutes before the start of the half-hour.</p>
-      <p class="live"><a href="prices.html">Compare day-ahead and short-term prices on the Prices tab</a></p>
+      <p>Here participants can find counterparties to receive or deliver their power within the day. If you have not already bought or sold your power via forwards and futures or in the day-ahead auction, you can do it here. The most liquid products in the intraday market are the half-hourly contracts, which you can trade up to 15 minutes before the start of the half-hour. You can also trade blocks, such as 4-hour EFA blocks (e.g. 07:00-11:00), Baseload (23:00-23:00) and Peak (07:00-19:00). The intraday price used in the dashboard is Market Index Price (MIP), which is calculated by Elexon as the volume-weighted average of prices reported by EPEX SPOT and Nord Pool. Technically you can trade intraday on both platforms but in practice all intraday activity happens on EPEX SPOT while Nord Pool might only be used if EPEX SPOT is down.</p>
+      <p class="live"><a href="prices.html">Compare day-ahead and intraday prices on the Prices tab</a></p>
+      <p class="live"><a href="strategies.html">Compare strategies involving blocks on the Strategies tab</a></p>
     </section>
 
     <p>Via these markets and auctions, the amount of power people have said they will produce and the amount people have said they will consume equal each other exactly for each half-hour of the day.</p>
