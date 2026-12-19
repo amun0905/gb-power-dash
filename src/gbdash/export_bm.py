@@ -236,9 +236,9 @@ def _setter_rows(df: pd.DataFrame) -> list[list]:
 
 
 def update_price_setters(store: Store, registry: dict[str, DatasetSpec], tmap: dict, now) -> dict:
-    """Incremental, by month. The file remembers the size of each monthly bm_stack partition it was built from; a
-    month is recomputed when its partition has changed (new data in the current month, late revisions, or a backfill
-    of older months) and kept as it was otherwise. A SETTER_VERSION change recomputes everything."""
+    """Incremental, by month. The file remembers the size of each month's bm_stack and system_prices partitions it was
+    built from; a month is recomputed when either has changed (new data in the current month, late revisions, or a
+    backfill of older months) and kept as it was otherwise. A SETTER_VERSION change recomputes everything."""
     path = f"{store.root}/web/bm/price_setters.json"
     old = None
     if store.fs.exists(path):
@@ -250,15 +250,16 @@ def update_price_setters(store: Store, registry: dict[str, DatasetSpec], tmap: d
     months = store.partitions("bm_stack")
     if not months:
         return {"cats": SETTER_CATS, "none": NO_SETTER, "rows": []}
-    sizes = {}
-    for m in months:
+    def size(dataset, m):
         try:
-            sizes[m] = int(store.fs.info(store._part("bm_stack", m)).get("size") or 0)
+            return int(store.fs.info(store._part(dataset, m)).get("size") or 0)
         except Exception:
-            sizes[m] = -1                                         # unknown: recompute
+            return -1                                             # missing or unknown
+    # a month depends on both its stack and its system prices: either changing (e.g. a backfill) rebuilds it
+    sizes = {m: f"{size('bm_stack', m)}/{size('system_prices', m)}" for m in months}
     reuse = old if old and old.get("version") == SETTER_VERSION and old.get("rows") else None
     prev = (reuse or {}).get("partSizes", {})
-    todo = [m for m in months if not reuse or prev.get(m) != sizes[m] or sizes[m] < 0]
+    todo = [m for m in months if not reuse or prev.get(m) != sizes[m] or "-1" in sizes[m].split("/")]
 
     def month_of(hh):
         return pd.Timestamp(hh * 1800, unit="s", tz="UTC").strftime("%Y-%m")

@@ -271,3 +271,27 @@ def test_backfill_refetches_a_month_with_a_hole(tmp_path):
     assert not _month_looks_complete(spec, store, "2026-09", ms, me)
     store.upsert(spec, day_rows(range(1, 31)))
     assert _month_looks_complete(spec, store, "2026-09", ms, me)
+
+
+def test_price_setters_rebuild_when_only_prices_change(tmp_path, caplog):
+    store, _ = _store_with_day(tmp_path)
+    now = datetime(2026, 12, 18, 12, tzinfo=UTC)
+    write_bm(store, REG, now=now)
+    with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
+        before = json.loads(f.read())
+    # a price backfill adds the previous half hour; the stack partition is unchanged, but the month must be rebuilt
+    p = store.read(REG["system_prices"])
+    store.upsert(REG["system_prices"], p.assign(startTime=p.startTime - pd.Timedelta(minutes=30),
+                                                settlementPeriod=p.settlementPeriod - 1, systemSellPrice=99.0))
+    caplog.clear()
+    with caplog.at_level("INFO", logger="gbdash.export_bm"):
+        write_bm(store, REG, now=now)
+    with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
+        after = json.loads(f.read())
+    assert before["partSizes"]["2026-12"] != after["partSizes"]["2026-12"]
+    assert "price setters: recomputed 2026-12" in caplog.text
+    # and with nothing changed, nothing is recomputed
+    caplog.clear()
+    with caplog.at_level("INFO", logger="gbdash.export_bm"):
+        write_bm(store, REG, now=now)
+    assert "recomputed" not in caplog.text
