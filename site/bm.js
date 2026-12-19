@@ -159,7 +159,9 @@
   }
   function drawSetters() {
     if (!PS || !PS.rows.length) return;
-    const days = [...new Set(PS.rows.map((r) => r.day))].sort();
+    // every calendar day, so a stretch with no data shows as a gap rather than a straight line across it
+    const have = [...new Set(PS.rows.map((r) => r.day))].sort(), days = [];
+    for (let d = have[0]; d <= have[have.length - 1]; d = addDay(d, 1)) days.push(d);
     const keepDays = SRANGE === "all" ? days : days.slice(-(+SRANGE));
     const keep = new Set(keepDays);
     const rows = PS.rows.filter((r) => keep.has(r.day) && (SS === "all" || (SS === "offer" ? r.side === 1 : r.side === -1)));
@@ -562,7 +564,9 @@
   function drawTrend() {
     if (!PS || !PS.rows.length || !el("c-trend")) return;
     const rows = TSIDE === "all" ? PS.rows : PS.rows.filter((r) => (TSIDE === "offer" ? r.side === 1 : r.side === -1));
-    const days = [...new Set(PS.rows.map((r) => r.day))].sort();
+    // every calendar day, so a stretch with no data shows as a gap rather than a straight line across it
+    const have = [...new Set(PS.rows.map((r) => r.day))].sort(), days = [];
+    for (let d = have[0]; d <= have[have.length - 1]; d = addDay(d, 1)) days.push(d);
     const idx = new Map(days.map((d, i) => [d, i]));
     const cats = PS.order.filter((c) => rows.some((r) => r.cat === c));
     const n = new Array(days.length).fill(0), psum = new Array(days.length).fill(0), pn = new Array(days.length).fill(0);
@@ -576,10 +580,11 @@
     const xs = days.slice(first), t = (d) => Date.parse(d + "T12:00Z");
     const share = {}, avgSet = {};
     cats.forEach((c) => {
-      share[c] = xs.map((d, j) => { const i = first + j, tot = roll(n, i); return tot ? 100 * roll(cnt[c], i) / tot : null; });
+      // a window counts only if at least half its days have data
+      share[c] = xs.map((d, j) => { const i = first + j, tot = roll(n, i); return tot >= TWIN * 24 ? 100 * roll(cnt[c], i) / tot : null; });
       avgSet[c] = xs.map((d, j) => { const i = first + j, k = roll(cnt[c], i); return k ? roll(cpr[c], i) / k : null; });
     });
-    const price = xs.map((d, j) => { const i = first + j, k = roll(pn, i); return k ? roll(psum, i) / k : null; });
+    const price = xs.map((d, j) => { const i = first + j, k = roll(pn, i); return k >= TWIN * 24 ? roll(psum, i) / k : null; });
     el("trend-unit").textContent = `rolling ${TWIN}-day share of settlement periods${TSIDE === "offer" ? " · system short" : TSIDE === "bid" ? " · system long" : ""} · ${fmtDay(xs[0])} ${xs[0].slice(0, 4)} to ${fmtDay(xs[xs.length - 1])} ${xs[xs.length - 1].slice(0, 4)}`;
     el("trend-legend").innerHTML = cats.map((c) => `<button aria-pressed="${!thidden.has(c)}" data-c="${c}"><span class="sw" style="background:${colorOf(c)}"></span>${c}</button>`).join("");
     const base = { animation: false, textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },

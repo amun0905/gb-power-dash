@@ -256,3 +256,18 @@ def test_backfill_flag_set_and_cleared(tmp_path, monkeypatch):
     cli.main(["--store", str(tmp_path), "update", "fx_eurgbp"])
     with store.fs.open(path) as f:
         assert json.loads(f.read())["running"] is False
+
+
+def test_backfill_refetches_a_month_with_a_hole(tmp_path):
+    from gbdash.pipeline import _month_looks_complete
+    store = Store(str(tmp_path))
+    spec = REG["system_prices"]
+    def day_rows(days):
+        return normalise(pd.DataFrame([{"startTime": f"2026-09-{d:02d}T{h:02d}:00Z", "settlementDate": f"2026-09-{d:02d}",
+            "settlementPeriod": 1 + h, "systemSellPrice": 50.0, "systemBuyPrice": 50.0, "netImbalanceVolume": 0.0}
+            for d in days for h in (0, 23)]), spec)
+    store.upsert(spec, day_rows([1, 30]))                       # both ends present, nothing in between
+    ms, me = datetime(2026, 9, 1, tzinfo=UTC), datetime(2026, 10, 1, tzinfo=UTC)
+    assert not _month_looks_complete(spec, store, "2026-09", ms, me)
+    store.upsert(spec, day_rows(range(1, 31)))
+    assert _month_looks_complete(spec, store, "2026-09", ms, me)

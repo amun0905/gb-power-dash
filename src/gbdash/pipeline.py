@@ -73,14 +73,27 @@ def update(spec: DatasetSpec, store: Store, client=None, now: datetime | None = 
     return stats
 
 
-def _month_looks_complete(spec, store, period, month_start, month_end, tolerance=timedelta(hours=6)) -> bool:
-    """A partition counts as done if it spans (almost) the whole month. Guards against
-    partitions that only hold a few spill-over rows from a neighbouring month's fetch."""
+def _month_looks_complete(spec, store, period, month_start, month_end, tolerance=timedelta(hours=6),
+                          min_day_share: float = 0.9) -> bool:
+    """A partition counts as done if it spans (almost) the whole month AND has data on most of its days.
+    The first check guards against partitions holding only spill-over rows from a neighbouring month's fetch;
+    the second against a month with data at both ends but a hole in the middle (e.g. a fetch that failed
+    part-way). Datasets that skip days by nature (weekday-only FX) just get re-fetched, which is harmless."""
     rng = store.time_range(spec, period)
     if rng is None:
         return False
     lo, hi = rng
-    return lo <= month_start + tolerance and hi >= month_end - tolerance - timedelta(hours=1)
+    if not (lo <= month_start + tolerance and hi >= month_end - tolerance - timedelta(hours=1)):
+        return False
+    try:
+        with store.fs.open(store._part(spec.name, period), "rb") as f:
+            t = pd.read_parquet(f, columns=[spec.time_column])[spec.time_column]
+        days = pd.to_datetime(t, utc=True).dt.strftime("%Y-%m-%d").nunique()
+    except Exception as e:                       # can't tell: re-fetch rather than skip
+        log.warning("%s %s: could not check coverage (%s)", spec.name, period, e)
+        return False
+    n_days = (month_end - month_start).days
+    return days >= min_day_share * n_days
 
 
 def backfill(spec: DatasetSpec, store: Store, start: datetime, end: datetime | None = None,

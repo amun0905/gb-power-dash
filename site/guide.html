@@ -122,26 +122,26 @@
     <p>Via these markets and auctions, the amount of power people have said they will produce and the amount people have said they will consume equal each other exactly for each half-hour of the day.</p>
 
     <h2 id="system-price">Imbalance and the system price</h2>
-    <p>What happens next is that generators might produce more or less than they said they would, and consumers might consume more or less than they said they would. The National Energy System Operator (NESO) keeps the grid balanced in real time, and the differences are settled afterwards. A generator who produced less than contracted, or a consumer who consumed more than contracted, must retroactively buy the shortfall. Similarly, a generator who produced more than contracted, or a consumer who consumed less than contracted, must retroactively sell their surplus.</p>
-    <p>What price do you pay or receive? This is called the <strong>system price</strong>, and it is the same whether you have to pay it (for a shortfall of energy relative to your contracts) or you receive it (for excess energy relative to your contracts). Put simply, the system price in each half-hour is determined by the actions NESO had to take to keep the grid balanced.</p>
-    <p>These payments are settled by a company called Elexon. Participants who were short pay in, and participants who were long are paid out. The two rarely match exactly, so whatever is left over, or missing, is shared out among market participants. This is separate from the money NESO uses to balance the grid, which is explained below.</p>
+    <p>What happens next is that generators might produce more or less than they said they would, and consumers might consume more or less than they said they would. This is where the National Energy System Operator (NESO) comes in. A generator who produced less than contracted, or a consumer who consumed more than contracted, must retroactively buy the shortfall from NESO. Similarly, a generator who produced more than contracted, or a consumer who consumed less than contracted, must retroactively sell their surplus.</p>
+    <p>What price does NESO charge/pay? This is called the <strong>system price</strong>, and it is the same whether you have to pay it to NESO (for a shortfall of energy relative to your contracts) or you receive it from NESO (for excess energy relative to your contracts). Put simply, the system price in each half-hour is determined by the actions NESO had to take to keep the grid balanced.</p>
+
 
     <h3>When the grid is short</h3>
     <p>If the grid was short of power during the half-hour, NESO might have needed to pay generators with spare capacity to increase their output. These will typically be thermal generators, like a gas-fired power plant, and they will only be willing to generate more if the price at least covers the fuel and carbon costs of doing so.</p>
     <p>This is typically expensive. Each generator is paid the price it offered, and NESO recovers the cost through a charge paid mainly by electricity suppliers (called BSUoS), which is ultimately passed on to consumers. These offers also help set the system price, so market participants who had a shortfall of power relative to their contracted position pay a price that reflects the cost of balancing the grid.</p>
 
     <h3>When the grid is long</h3>
-    <p>If the grid had too much power during a half-hour, NESO might accept bids from some generators to produce less than planned. A gas-fired power plant will be willing to pay NESO to reduce its output if the price is lower than the fuel and carbon costs it avoids. The money NESO receives reduces the overall cost of balancing the grid.</p>
-    <p>These bids will typically be lower than the wholesale price of power, as gas plants will only pay up to the costs they save. You therefore expect the system price to be low when the grid is long (too much power) and high when the grid is short (not enough power).</p>
+    <p>If the grid had too much power during a half-hour, NESO might accept bids from some generators to produce less than planned. A gas-fired power plant will be willing to pay NESO to reduce its output if the price is lower than the value of the gas they would otherwise have to burn and the carbon allowance they would otherwise have to use.</p>
+    <p> For this reason, bids are always lower than offers so you expect the system price to be low when grid is long (too much power) and NESO had to accept lots of bids, and high when grid is short and NESO had to accept lots of offers. </p>
 
     <h3>When the system price goes negative</h3>
-    <p>If the grid was so long that NESO even had to ask wind producers to turn off production, the system price can go negative. As mentioned above, gas-fired power plants are typically willing to pay NESO to turn down because the gas they would otherwise burn is valuable. A wind farm has no input fuel, so it would not normally be willing to pay NESO anything to turn off. In fact, many wind producers receive subsidies per MWh they produce, meaning they will only be willing to turn off if NESO pays them at least enough to cover the lost subsidy.</p>
+    <p>If the grid was so long that NESO even had to ask wind producers to turn off production, the system price can go negative. As mentioned above, gas-fired power plants are typically willing to pay NESO to turn down because the gas they would otherwise burn, and the carbon allowance they would otherwise have to use, is valuable. A wind farm has no input fuel, so it would not normally be willing to pay NESO anything to turn off. In fact, many wind producers receive subsidies per MWh they produce, meaning they will only be willing to turn off if NESO pays them at least enough to cover the lost subsidy.</p>
     <p>These negative bids can set a negative system price, meaning market participants who were long relative to their contracted position must pay for the excess power they delivered or failed to consume.</p>
     <p class="live"><a href="./">See the latest system price and imbalance on the Overview tab</a></p>
 
     <h2 id="balancing-mechanism">The Balancing Mechanism</h2>
     <p>This system, where NESO calls on generators and consumers to adjust their generation or consumption during a half-hour to balance the grid, is called the <strong>Balancing Mechanism</strong> (BM).</p>
-    <p>Being part of the Balancing Mechanism is mandatory for large power stations and optional for other participants. To be part of it, you must tell NESO, one hour in advance of each half-hour, how much you plan to generate or consume in that half-hour. This is called the <strong>Physical Notification</strong> (PN), and the one-hour deadline is called <strong>gate closure</strong>. You must then give NESO the prices at which you are willing to deviate from your PN:</p>
+    <p>Being part of the Balancing Mechanism is mandatory for large power stations and optional for other participants. To be part of it, you must tell NESO, one hour in advance of each half-hour, how much you plan to generate or consume in that half-hour. This is called the <strong>Physical Notification</strong> (PN), which turns into the <strong> Final Physical Notification</strong> (FPN) at gate closure when you can no longer change the PN. Then you must give NESO the prices at which you are willing to deviate from your PN:</p>
     <ul>
       <li>An <strong>offer</strong> is the price you want to be paid to increase output or reduce demand.</li>
       <li>A <strong>bid</strong> is the price you are willing to pay NESO to reduce output or increase demand.</li>
@@ -149,16 +149,16 @@
     <p class="live"><a href="units.html#unit-explorer">Look up a power station’s PN, bids and offers in the unit explorer</a></p>
 
     <h3 id="system-price-calculation">How the system price is set</h3>
-    <p>The system price is determined by making one stack of all the bids accepted in a half-hour and one stack of all the offers accepted. If the bid stack is taller than the offer stack, NESO accepted a higher volume of bids than offers, and the system was long. Each stack is ordered from least expensive to most expensive (from NESO’s point of view). The stacks are then netted, so that the smaller stack cancels out the most expensive end of the larger one.</p>
-    <p>What’s left after netting the stacks is called the <strong>Net Imbalance Volume</strong> (NIV), containing the cheapest (relative to NESO!) actions of the larger stack. If the system was short, the lowest-priced offers remain. If the system was long, the highest-priced bids remain (these pay NESO the most).</p>
+    <p>The system price is determined by making one stack of all the bids accepted in a half-hour and one stack of all the offers accepted. If the bid stack is taller than the offer stack, NESO accepted a higher volume of bids than offers, and the system was long. Each stack is ordered from least expensive to most expensive (from NESO’s point of view). The stacks are then netted off, so that the volume of the smaller stack cancels out the most expensive volume of the larger one.</p>
+    <p>What’s left after netting the stacks is called the <strong>Net Imbalance Volume</strong> (NIV), containing the cheapest (relative to NESO!) actions of the larger stack. If the system was short, the lowest-priced offers remain. If the system was long, the highest-priced bids remain (these are "cheap" relative to NESO because they are paying NESO).</p>
     <p>The most expensive 1MWh of what remains then sets the system price. So-called system actions, meaning actions taken for reasons like local constraints rather than fixing the national supply-demand gap, do not form the system price if they were more expensive than every non-system action.</p>
-    <p>The overall philosophy of the system price is to reflect what it cost to fix the last MWh of national energy imbalance. Elexon has a <a href="https://bscdocs.elexon.co.uk/bsc-module/guidance-notes/imbalance-pricing-guidance">more detailed description of how the system price is determined</a>.</p>
+    <p>The overall philosophy of the system price is to reflect what it cost to fix the last MWh of national energy imbalance. A more detailed description of how the system price is determined can be found <a href="https://bscdocs.elexon.co.uk/bsc-module/guidance-notes/imbalance-pricing-guidance">here</a>.</p>
     <p class="live"><a href="balancing.html">See the bid and offer stacks for any recent half-hour on the Balancing tab</a></p>
 
     <h3 id="system-price-matters">Why the system price matters</h3>
-    <p>The system price is important because the expected system price is essentially the key price driver of the intraday market, the day-ahead auctions and the forward and futures markets.</p>
-    <p>For example, if you have power to sell in the intraday market, the key question to ask yourself is: do I think the price available to me in the market right now is better than what I think the system price will be? If yes, sell intraday. If no, settle in imbalance at the system price. In this way, intraday prices converge on the expected system price.</p>
-    <p>Similarly, day-ahead auctions tend to clear close to the expected intraday price, and forward and futures contracts tend to be priced close to the expected day-ahead price during the contract period. They don’t match exactly, partly because participants will pay a premium to avoid risk.</p>
+    <p>The system price is important because the expected system price is a key driver of the intraday market, the day-ahead auctions and the forward and futures markets.</p>
+    <p>For example, if you have power to sell in the intraday market, the key question to ask yourself is: do I think the price available to me in the market right now is better than what I think the system price will be? If yes, sell intraday. If no, settle in imbalance at the system price. In this way, intraday prices move towards the expected system price.</p>
+    <p>Similarly, day-ahead auctions tend to clear close to the expected intraday price, and forward and futures contracts tend to be priced close to the expected day-ahead price during the contract period.</p>
     <p class="live"><a href="strategies.html">See how buying day-ahead and settling at the system price would have performed on the Strategies tab</a></p>
 
     <h2 id="wind-turn-down">What’s this I’ve heard about NESO paying millions for wind farms to turn down?</h2>
@@ -169,9 +169,9 @@
       <li>Across the wholesale markets discussed here there is only one GB price. The price doesn’t depend on where the power is generated or delivered, as long as it is within GB.</li>
       <li>The market structure encourages participants to find counterparties for their power in advance.</li>
     </ol>
-    <p>So what will happen is that a wind farm in Scotland sells its power for the following day in the day-ahead auction. On the other side of that sale is someone who has bought power in the day-ahead auction.</p>
-    <p>The next day comes along and it is, as it very often is, very windy in Scotland, where lots of wind farms are located. They are located there because there’s lots of wind, and you get the same price as you get anywhere else in GB.</p>
-    <p>However, there is not enough transmission capacity to transport all the power from Scotland to the demand centres in the south, like London. So NESO has to accept negative bids to turn off some wind, and accept offers to turn on additional capacity elsewhere to meet the demand that was contractually due to be met by the wind production.</p>
+    <p>So for example what might happen is that a wind farm in Scotland sells its power for the following day in the day-ahead auction. On the other side of that sale is someone who has bought power in the day-ahead auction.</p>
+    <p>The next day comes along and it is, as it very often is, very windy on the east coast of Scotland, where lots of wind farms are located. They are located there because there’s lots of wind, and you get the same price there as anywhere else in GB.</p>
+    <p>However, there is not enough transmission capacity to transport all the power from the east coast of Scotland to the demand centres in the south, like London. So NESO has to accept negative bids to turn off some wind (as a system action), and accept offers to turn on additional capacity elsewhere to meet the demand that was contractually due to be met by the wind production.</p>
     <p>To fix this problem you either have to:</p>
     <ol>
       <li>Build more transmission capacity.</li>
@@ -184,12 +184,12 @@
     <p>Wholesale prices are high because gas sets the price a lot of the time, due to marginal pricing. Retail bills are higher still because of added costs, such as network and policy costs.</p>
     <p>What is meant by gas setting the price? It does so in different ways, but one way to think about it is via the day-ahead auction. Everyone whose offer is accepted gets paid the same price, which is the price of the last plant needed to meet demand in the auction. This plant is often a gas plant.</p>
     <p>Why? Wind and solar have no fuel cost, so they bid into the auction at a price near zero (or negative, if they have subsidies tied to how much they generate). The auction accepts the cheapest generation first, so it will take all of this wind and solar as long as demand is higher than their total generation. In most hours of the day, some gas generation will be needed on top of renewable sources to meet demand. Gas plants with different efficiencies bid in at different prices, and one of these bids often sets the price.</p>
-    <p>This type of pricing has two functions:</p>
+    <p>This marginal pricing system has two functions:</p>
     <ol>
       <li>It rewards renewable producers and others who generate cheaply.</li>
       <li>It sends a scarcity signal when the last MWh needed to meet demand is very expensive, encouraging investment and demand management.</li>
     </ol>
-    <p>The downside is that consumers pay a price which can be much higher than the average running cost of generating that electricity. Gas might only generate a small part of total supply but still end up setting the price in the majority of hours.</p>
+    <p>The downside is that consumers pay a price which can be much higher than the average running cost to produce that electricity. Gas might only generate a small part of total supply but still end up setting the price in the majority of hours.</p>
     <p>There have been suggestions to change this system, for example by <a href="https://www.greenpeace.org.uk/wp-content/uploads/2025/09/Greenpeace-Powershift-Report-v2.pdf">taking gas plants out of the wholesale market and putting them in a strategic reserve run by NESO</a>.</p>
     <p>There has also recently been some discussion about whether the idea that gas sets the price nearly all the time is <a href="https://www.ucl.ac.uk/bartlett/media/44700/download?inline">overstated</a>.</p>
     <p class="live"><a href="prices.html">Compare GB day-ahead prices with neighbouring markets on the Prices tab</a></p>
@@ -234,7 +234,7 @@
       <li>Turning a turbine directly using flowing wind or water.</li>
     </ol>
     <p>Generating electricity in this way creates an alternating current (AC). As the magnetic field spins, the direction of the current it produces keeps reversing to oppose the changing field.</p>
-    <p>For historical and practical reasons, the electricity that comes into our homes is therefore also AC. However, a lot of modern electronics need direct current (DC) to work and therefore contain AC-to-DC converters.</p>
+    <p>For historical and practical reasons, the electricity that comes into our homes is also AC. However, a lot of modern electronics need direct current (DC) to work and therefore contain AC-to-DC converters.</p>
     <p>The other main way to generate electricity is to skip the generator and produce DC electricity directly from sunlight in a solar panel, via the photovoltaic effect. This DC then needs to be converted to AC using an inverter so that it can feed into the grid.</p>
 
     <h3 id="inertia">What is inertia?</h3>
@@ -242,7 +242,7 @@
     <p>Solar and wind don’t provide this spinning mass: solar for obvious reasons, and wind because turbines run at variable speeds, so their rotors are decoupled from the grid. As grids get more solar and wind, engineers are working on creating synthetic inertia by making inverters simulate inertia electronically.</p>
 
     <h3 id="frequency-drop">Why does frequency drop when demand increases?</h3>
-    <p>One way to think of it is that when demand increases, for example because more people are putting their kettles on, that energy has to come from somewhere. In the first instant it comes from the kinetic energy of the spinning rotors, slowing them down. Frequency is proportional to the rotation speed of the grid-connected rotors, so frequency drops.</p>
+    <p>One way to think of it is that when demand increases, for example because more people are putting their kettles on, that energy has to come from somewhere. In the first instant it comes from the kinetic energy of the spinning rotors, slowing them down. The grid frequency is set by the rotation speed of the grid-connected rotors, so then the frequency drops.</p>
     <p>Similarly, the rotors accelerate if steam or water continues to drive their turbines but there is less demand to resist the rotation, increasing grid frequency.</p>
   </article>
 </div>
