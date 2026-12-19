@@ -18,6 +18,7 @@
   .split { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
   .split h3, .card h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
   @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  #ancillary-services, #capacity-market { scroll-margin-top: 76px; }
   .chart.tall { height: 380px; } .chart.short { height: 220px; }
   .card.show-table h3, .card.show-table .legend, .card.show-table details.method { display: none; }
   .legend .grp { color: var(--text-muted); font-size: 11.5px; margin-left: 6px; }
@@ -75,7 +76,7 @@
       </details>
     </article>
 
-    <article class="card span-12" data-card="svc">
+    <article class="card span-12" data-card="svc" id="ancillary-services">
       <div class="card-head"><h2>Ancillary-service auctions</h2><span class="unit" id="svc-unit">daily averages</span>
         <div class="controls">
           <div class="seg" role="group" aria-label="Service" id="svc"></div>
@@ -94,7 +95,7 @@
       <p class="note" id="svc-note"></p>
     </article>
 
-    <article class="card span-12" data-card="cm">
+    <article class="card span-12" data-card="cm" id="capacity-market">
       <div class="card-head"><h2>Capacity Market auctions</h2><span class="unit">by delivery year (October to September)</span>
         <div class="controls"><span class="tools"><button data-toggle-table>Table</button></span></div>
       </div>
@@ -332,6 +333,15 @@
       document.getElementById("meta").textContent = `Updated ${new Date(D.updated).toLocaleString("en-GB", { timeZone: TZ, dateStyle: "medium", timeStyle: "short" })} (UK time)`;
       document.getElementById("footer").innerHTML = `${D.attribution.join(" · ")}. Battery figures are indicative, before costs, degradation and fees.`;
     } catch (e) { showError(e); }
+    if (!landed) { landed = true; goToLinkedCard(); }
+  }
+  // Filling in the data moves the cards down, so return to the linked one (#capacity-market etc.) after the first load.
+  let landed = false;
+  function goToLinkedCard() {
+    const card = location.hash && document.getElementById(location.hash.slice(1));
+    if (!card) return;
+    card.style.scrollMarginTop = `${document.querySelector("header").offsetHeight + 14}px`;
+    card.scrollIntoView();
   }
 
   charts.rev = echarts.init(document.getElementById("c-rev"));
