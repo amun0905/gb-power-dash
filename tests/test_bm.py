@@ -233,3 +233,26 @@ def test_margin_rows_use_shortest_lead_time():
     assert rows[0] == [hh, 7500, 0.001, 1, 178.13]          # 1-hour-ahead forecast wins over 12-hour
     assert rows[1] == [hh + 1, 8000, 0.0, 4, None]          # upcoming period: latest available forecast, no price yet
     assert margin_rows(pd.DataFrame(), prices) == []
+
+
+def test_backfill_flag_set_and_cleared(tmp_path, monkeypatch):
+    from gbdash import cli
+    store = Store(str(tmp_path))
+    path = f"{store.root}/web/backfill.json"
+    cli._set_backfill_flag(store, False)                       # nothing to clear: writes nothing
+    assert not store.fs.exists(path)
+    cli._set_backfill_flag(store, True, ["bm_stack"])
+    with store.fs.open(path) as f:
+        flag = json.loads(f.read())
+    assert flag["running"] is True and flag["datasets"] == ["bm_stack"] and "started" in flag
+    # a backfill run clears it at the end, even when a dataset fails
+    monkeypatch.setattr(cli.pipeline, "backfill", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert cli.main(["--store", str(tmp_path), "backfill", "fx_eurgbp", "--start", "2026-01-01"]) == 1
+    with store.fs.open(path) as f:
+        assert json.loads(f.read())["running"] is False
+    # an update clears a flag left behind by a backfill that was stopped before it could clear it
+    cli._set_backfill_flag(store, True, ["bm_stack"])
+    monkeypatch.setattr(cli.pipeline, "update", lambda *a, **k: {})
+    cli.main(["--store", str(tmp_path), "update", "fx_eurgbp"])
+    with store.fs.open(path) as f:
+        assert json.loads(f.read())["running"] is False

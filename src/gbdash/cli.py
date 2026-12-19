@@ -39,6 +39,26 @@ def _pick(registry, names):
     return [registry[n] for n in names]
 
 
+BACKFILL_FLAG = "web/backfill.json"     # read by site/status.js to show "updates paused" on the dashboard
+
+
+def _set_backfill_flag(store: Store, running: bool, datasets: list[str] | None = None) -> None:
+    """Best effort: a failure here must never stop a backfill or an update."""
+    path = f"{store.root}/{BACKFILL_FLAG}"
+    try:
+        if not running:
+            if not store.fs.exists(path):
+                return
+            with store.fs.open(path, "rb") as f:
+                if not json.loads(f.read()).get("running"):
+                    return
+        body = {"running": running, "datasets": datasets or [], ("started" if running else "finished"):
+                datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        store.write_json(path, body, compact=True)
+    except Exception as e:
+        log.warning("could not write %s: %s", BACKFILL_FLAG, e)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="gbdash")
     p.add_argument("--store", default=os.getenv("GBDASH_STORE", "./data"))
@@ -70,6 +90,9 @@ def main(argv=None) -> int:
     failures = []
 
     if a.cmd == "update":
+        # updates and backfills never run at the same time (one GitHub concurrency group), so an update starting
+        # means any backfill has ended, even one that was stopped before it could clear the flag itself
+        _set_backfill_flag(store, False)
         for spec in _pick(registry, a.datasets):
             try:
                 pipeline.update(spec, store)
@@ -80,15 +103,20 @@ def main(argv=None) -> int:
                 failures.append(spec.name)
 
     elif a.cmd == "backfill":
-        for spec in _pick(registry, a.datasets):
-            start = a.start or datetime.combine(spec.start, datetime.min.time(), tzinfo=timezone.utc)
-            try:
-                print(spec.name, pipeline.backfill(spec, store, start, a.end, resume=not a.no_resume))
-            except SourceNotConfigured as e:
-                log.warning("%s: %s", spec.name, e)
-            except Exception:
-                log.exception("backfill failed for %s", spec.name)
-                failures.append(spec.name)
+        specs = _pick(registry, a.datasets)
+        _set_backfill_flag(store, True, [s.name for s in specs])
+        try:
+            for spec in specs:
+                start = a.start or datetime.combine(spec.start, datetime.min.time(), tzinfo=timezone.utc)
+                try:
+                    print(spec.name, pipeline.backfill(spec, store, start, a.end, resume=not a.no_resume))
+                except SourceNotConfigured as e:
+                    log.warning("%s: %s", spec.name, e)
+                except Exception:
+                    log.exception("backfill failed for %s", spec.name)
+                    failures.append(spec.name)
+        finally:
+            _set_backfill_flag(store, False)
 
     elif a.cmd == "status":
         report = [pipeline.freshness(spec, store) if is_configured(spec.source)

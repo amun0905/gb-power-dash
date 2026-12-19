@@ -81,6 +81,8 @@
   th:first-child, td:first-child { text-align: left; }
   th { position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary); font-weight: 600; }
   .banner { display: none; background: #d03b3b; color: #fff; padding: 10px 24px; font-size: 13px; }
+  .paused-note { background: var(--surface-2, var(--grid)); color: var(--text-secondary); border-bottom: 1px solid var(--border);
+                 padding: 8px 24px; font-size: 13px; }
   footer { color: var(--text-muted); font-size: 11.5px; padding: 0 24px 24px; max-width: 1560px; margin: 0 auto; }
 
   @media (max-width: 1100px) {
