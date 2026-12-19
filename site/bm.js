@@ -219,7 +219,7 @@
     S.techs.forEach((t) => {
       const c = colorOf(t);
       ["offer", "bid"].forEach((side) => series.push({
-        name: t, type: "bar", stack: "day", barMaxWidth: 26, itemStyle: { color: c, borderColor: css("--surface-1"), borderWidth: 1 },
+        name: t, type: "bar", stack: "day", barMaxWidth: 26, itemStyle: { color: c, borderWidth: 0 },
         data: src[side][t].slice(i0).map((v) => v == null ? null : v * scale) }));
     });
     const o = {
