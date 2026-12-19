@@ -236,8 +236,9 @@ def _setter_rows(df: pd.DataFrame) -> list[list]:
 
 
 def update_price_setters(store: Store, registry: dict[str, DatasetSpec], tmap: dict, now) -> dict:
-    """Incremental: keep earlier periods from the previous file, recompute the last REWRITE_RECENT_DAYS days and
-    anything newer than the file; a SETTER_VERSION change recomputes everything, one month at a time."""
+    """Incremental, by month. The file remembers the size of each monthly bm_stack partition it was built from; a
+    month is recomputed when its partition has changed (new data in the current month, late revisions, or a backfill
+    of older months) and kept as it was otherwise. A SETTER_VERSION change recomputes everything."""
     path = f"{store.root}/web/bm/price_setters.json"
     old = None
     if store.fs.exists(path):
@@ -246,21 +247,26 @@ def update_price_setters(store: Store, registry: dict[str, DatasetSpec], tmap: d
                 old = json.loads(f.read())
         except Exception as e:                                    # corrupt or unreadable: rebuild
             log.warning("could not read %s (%s); rebuilding", path, e)
-    keep: list[list] = []
     months = store.partitions("bm_stack")
     if not months:
         return {"cats": SETTER_CATS, "none": NO_SETTER, "rows": []}
-    if old and old.get("version") == SETTER_VERSION and old.get("rows"):
-        cutoff = (now.tz_convert(TZ).normalize() - pd.Timedelta(days=REWRITE_RECENT_DAYS - 1)).tz_convert("UTC")
-        cut = int(cutoff.timestamp() // 1800)
-        keep = [r for r in old["rows"] if r[0] < cut]
-        start = cutoff
-    else:
-        start = pd.Timestamp(months[0] + "-01", tz="UTC")
+    sizes = {}
+    for m in months:
+        try:
+            sizes[m] = int(store.fs.info(store._part("bm_stack", m)).get("size") or 0)
+        except Exception:
+            sizes[m] = -1                                         # unknown: recompute
+    reuse = old if old and old.get("version") == SETTER_VERSION and old.get("rows") else None
+    prev = (reuse or {}).get("partSizes", {})
+    todo = [m for m in months if not reuse or prev.get(m) != sizes[m] or sizes[m] < 0]
+
+    def month_of(hh):
+        return pd.Timestamp(hh * 1800, unit="s", tz="UTC").strftime("%Y-%m")
+    keep = [r for r in (reuse or {}).get("rows", []) if month_of(r[0]) not in todo and month_of(r[0]) in sizes]
     rows = []
-    for m in pd.period_range(start.strftime("%Y-%m"), now.strftime("%Y-%m"), freq="M"):
-        lo = max(start, pd.Timestamp(str(m) + "-01", tz="UTC"))
-        hi = min(now, (pd.Timestamp(str(m) + "-01", tz="UTC") + pd.offsets.MonthBegin(1)))
+    for m in todo:
+        lo = pd.Timestamp(m + "-01", tz="UTC")
+        hi = min(now, lo + pd.offsets.MonthBegin(1))
         stack = store.read(registry["bm_stack"], lo, hi)
         if stack.empty:
             continue
@@ -268,9 +274,11 @@ def update_price_setters(store: Store, registry: dict[str, DatasetSpec], tmap: d
         if not prices.empty:  # only periods the stack data covers (later ones may not be published yet)
             prices = prices[(prices.startTime >= stack.startTime.min()) & (prices.startTime <= stack.startTime.max())]
         rows += _setter_rows(price_setters(stack, prices, tmap))
+    if todo:
+        log.info("price setters: recomputed %s", ", ".join(todo))
     merged = {r[0]: r for r in keep}
     merged.update({r[0]: r for r in rows})
-    out = {"version": SETTER_VERSION, "cats": SETTER_CATS, "none": NO_SETTER,
+    out = {"version": SETTER_VERSION, "cats": SETTER_CATS, "none": NO_SETTER, "partSizes": sizes,
            "fields": ["halfHourSinceEpoch", "cat (-1 = none)", "side (1 offer, -1 bid)", "systemPrice"],
            "rows": [merged[k] for k in sorted(merged)]}
     store.write_json(path, out, compact=True)

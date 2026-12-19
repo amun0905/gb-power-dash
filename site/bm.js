@@ -556,6 +556,58 @@
       r.slice().reverse().map((x) => [`${fmtDay(fmtUkDay.format(t(x)))} ${fmtHM.format(t(x))}`, num(x[1] / 1000, 2), x[3], x[2] ?? "–", x[4] == null ? "–" : gbp(x[4], 2)]));
   }
 
+  // ---------- price setters over time (rolling share) ----------
+  let TWIN = 30, TSIDE = "all";
+  const thidden = new Set(["None"]);
+  function drawTrend() {
+    if (!PS || !PS.rows.length || !el("c-trend")) return;
+    const rows = TSIDE === "all" ? PS.rows : PS.rows.filter((r) => (TSIDE === "offer" ? r.side === 1 : r.side === -1));
+    const days = [...new Set(PS.rows.map((r) => r.day))].sort();
+    const idx = new Map(days.map((d, i) => [d, i]));
+    const cats = PS.order.filter((c) => rows.some((r) => r.cat === c));
+    const n = new Array(days.length).fill(0), psum = new Array(days.length).fill(0), pn = new Array(days.length).fill(0);
+    const cnt = Object.fromEntries(cats.map((c) => [c, new Array(days.length).fill(0)]));
+    const cpr = Object.fromEntries(cats.map((c) => [c, new Array(days.length).fill(0)]));
+    rows.forEach((r) => { const i = idx.get(r.day); n[i]++; cnt[r.cat][i]++;
+      if (r.price != null) { psum[i] += r.price; pn[i]++; cpr[r.cat][i] += r.price; } });
+    const roll = (a, i) => { let s = 0; for (let k = Math.max(0, i - TWIN + 1); k <= i; k++) s += a[k]; return s; };
+    // start once a full window of data exists, so the first points are not based on a few days
+    const first = Math.min(days.length - 1, TWIN - 1);
+    const xs = days.slice(first), t = (d) => Date.parse(d + "T12:00Z");
+    const share = {}, avgSet = {};
+    cats.forEach((c) => {
+      share[c] = xs.map((d, j) => { const i = first + j, tot = roll(n, i); return tot ? 100 * roll(cnt[c], i) / tot : null; });
+      avgSet[c] = xs.map((d, j) => { const i = first + j, k = roll(cnt[c], i); return k ? roll(cpr[c], i) / k : null; });
+    });
+    const price = xs.map((d, j) => { const i = first + j, k = roll(pn, i); return k ? roll(psum, i) / k : null; });
+    el("trend-unit").textContent = `rolling ${TWIN}-day share of settlement periods${TSIDE === "offer" ? " · system short" : TSIDE === "bid" ? " · system long" : ""} · ${fmtDay(xs[0])} ${xs[0].slice(0, 4)} to ${fmtDay(xs[xs.length - 1])} ${xs[xs.length - 1].slice(0, 4)}`;
+    el("trend-legend").innerHTML = cats.map((c) => `<button aria-pressed="${!thidden.has(c)}" data-c="${c}"><span class="sw" style="background:${colorOf(c)}"></span>${c}</button>`).join("");
+    const base = { animation: false, textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },
+                   grid: { left: 52, right: 12, top: 10, bottom: 26 } };
+    const axisX = { type: "time", axisLine: { lineStyle: { color: css("--grid") } }, splitLine: { show: false },
+                    axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true } };
+    const tipBox = { transitionDuration: 0, confine: true, backgroundColor: css("--surface-1"), borderColor: css("--border"), textStyle: { color: css("--text-primary"), fontSize: 12 } };
+    const header = (j) => `<b>${TWIN} days to ${fmtDay(xs[j])} ${xs[j].slice(0, 4)}</b>`;
+    charts.trend.setOption({ ...base, xAxis: axisX,
+      yAxis: { type: "value", min: 0, axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => v + "%" }, splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { ...tipBox, trigger: "axis", formatter: (ps) => { const j = ps[0].dataIndex;
+        return header(j) + `<table style="font-size:12px;margin-top:4px"><tr><td></td><td style="text-align:right;padding-left:10px">Share</td><td style="text-align:right;padding-left:10px">Avg price set</td></tr>` +
+          ps.filter((p) => p.value[1] != null).sort((a, b) => b.value[1] - a.value[1]).map((p) =>
+            `<tr><td>${p.marker}${p.seriesName}</td><td style="text-align:right;padding-left:10px"><b>${num(p.value[1], 0)}%</b></td><td style="text-align:right;padding-left:10px">${gbp(avgSet[p.seriesName][j])}</td></tr>`).join("") + "</table>"; } },
+      series: cats.filter((c) => !thidden.has(c)).map((c) => ({ name: c, type: "line", showSymbol: false, data: xs.map((d, j) => [t(d), share[c][j] == null ? null : Math.round(share[c][j] * 10) / 10]),
+        lineStyle: { width: c === "Battery" || c === "Gas" ? 2.5 : 1.5, color: colorOf(c) }, itemStyle: { color: colorOf(c) } })) }, true);
+    const cP = css("--text-secondary");            // neutral, so it is not mistaken for the gas line above
+    charts.trendPrice.setOption({ ...base, xAxis: axisX,
+      yAxis: { type: "value", scale: true, axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => "£" + v }, splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { ...tipBox, trigger: "axis", formatter: (ps) => `${header(ps[0].dataIndex)}<br>Average imbalance price: <b>${gbp(ps[0].value[1], 0)}</b>` },
+      series: [{ name: "Average imbalance price", type: "line", showSymbol: false, data: xs.map((d, j) => [t(d), price[j] == null ? null : Math.round(price[j])]),
+        lineStyle: { width: 2, color: cP }, itemStyle: { color: cP } }] }, true);
+    setTable("trend", ["Window ending", ...cats.map((c) => `${c} %`), "Avg imbalance price"],
+      xs.map((d, j) => [`${fmtDay(d)} ${d.slice(0, 4)}`, ...cats.map((c) => share[c][j] == null ? "–" : num(share[c][j], 0)), gbp(price[j])]).reverse());
+  }
+  el("trend-legend")?.addEventListener("click", (e) => { const b = e.target.closest("button[data-c]"); if (!b) return;
+    const c = b.dataset.c; if (thidden.has(c)) thidden.delete(c); else thidden.add(c); drawTrend(); });
+
   // ---------- table view ----------
   const tables = {};
   function setTable(key, head, rows) {
@@ -588,6 +640,8 @@
   seg("ss", "s", (v) => { SS = v; }, drawSetters);
   seg("srange", "r", (v) => { SRANGE = v; }, drawSetters);
   seg("mrange", "r", (v) => { MRANGE = v; }, drawMargin);
+  seg("twin", "w", (v) => { TWIN = +v; }, drawTrend);
+  seg("tside", "s", (v) => { TSIDE = v; }, drawTrend);
   el("day")?.addEventListener("change", (e) => loadDay(e.target.value, true).catch(showError));
   el("sp")?.addEventListener("change", (e) => { SPI = +e.target.value; SIDE = null; drawStack(); });
 
@@ -602,7 +656,7 @@
       document.getElementById("banner").style.display = "none";
       if (IS_MARKET) {
         drawKpis(); drawDaily(); drawBatBm();
-        loadSetters().then(drawSetters).catch((e) => console.warn("price setters:", e));
+        loadSetters().then(() => { drawSetters(); drawTrend(); }).catch((e) => console.warn("price setters:", e));
         loadMargin().then(drawMargin).catch((e) => console.warn("margin:", e));
         const atLatest = !DAY || DAY === S.stack_dates[S.stack_dates.length - 1];
         fillDays();
@@ -622,12 +676,15 @@
   charts.margin = mkChart("c-margin");
   charts.marginPrice = mkChart("c-margin-price");
   link([charts.margin, charts.marginPrice]);
+  charts.trend = mkChart("c-trend");
+  charts.trendPrice = mkChart("c-trend-price");
+  link([charts.trend, charts.trendPrice]);
   charts.unitMw = mkChart("c-unit-mw");
   charts.unitBo = mkChart("c-unit-bo");
   link([charts.unitMw, charts.unitBo]);
   window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    if (IS_MARKET) { drawStack(); drawDaily(); drawSetters(); drawBatBm(); drawMargin(); }
+    if (IS_MARKET) { drawStack(); drawDaily(); drawSetters(); drawTrend(); drawBatBm(); drawMargin(); }
     if (IS_UNITS) { drawTop(); drawUnit(); }
   });
   load(true);

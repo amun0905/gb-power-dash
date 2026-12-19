@@ -113,7 +113,7 @@ datasets:
     chunk_days: 7              # the API allows at most 7 days per request
     lookback_days: 1
     horizon_days: 1            # forecasts for the next 12 hours
-    start: "2026-09-01"
+    start: "2025-01-01"
     max_staleness_hours: 3
     columns:
       startTime: datetime
@@ -194,7 +194,7 @@ datasets:
     keys: [startTime, side, sequenceNumber]
     chunk_days: 1
     lookback_days: 0.25         # re-fetch the last 6 hours (12 periods x 2 sides) each run
-    start: "2026-09-01"
+    start: "2025-01-01"   # backfill in chunks: ~1 request per half hour and side
     max_staleness_hours: 4
     options:
       kind: stack

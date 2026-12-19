@@ -103,6 +103,12 @@ units to technology and lead party. `gbdash export` writes `web/bm/summary.json`
 (`web/bm/stack/YYYY-MM-DD.json`, last 30 days). History starts at the datasets' `start` (2026-09-01); load it with the
 backfill workflow (datasets `bm_stack bm_volumes bm_cashflows`, about an hour because the stack needs one request per period).
 
+**Longer history.** `bm_stack` and `derated_margin` start in January 2025. The stack needs about one request per half hour and
+side, so load it in chunks that each fit in one backfill run (about 2 hours each), e.g. `bm_stack` with start/end
+`2025-01-01`/`2025-08-01`, then `2025-08-01`/`2026-03-01`, then `2026-03-01`/`2026-09-01`. A run that is stopped can be
+re-run: finished months are skipped. The price-setter file picks up backfilled months automatically: it rebuilds any
+month whose stack partition has changed.
+
 **Price setters.** `web/bm/price_setters.json` holds one row per settlement period since the start of the data:
 `[half-hours since epoch, category index (-1 = none), side (1 offer / -1 bid), system price]`. The category is the
 technology of the accepted action(s) carrying the PAR volume (the last MWh left after tagging, which sets the price); if that

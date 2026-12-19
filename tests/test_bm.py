@@ -200,7 +200,26 @@ def test_price_setters_file_is_incremental(tmp_path):
     write_bm(store, REG, now=datetime(2026, 12, 18, 12, tzinfo=UTC))
     with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
         rows = json.loads(f.read())["rows"]
-    assert rows[0] == [hh - 480, 0, 1, 50.0] and rows[1][0] == hh and len(rows) == 2
+    assert rows[0] == [hh - 480, 0, 1, 50.0] and rows[1][0] == hh and len(rows) == 2   # December unchanged: kept
+
+    # backfilling an older month adds it; December's partition is unchanged so its rows (incl. the sentinel) stay
+    nov = store.read(REG["bm_stack"]).assign(startTime=lambda d: d.startTime - pd.Timedelta(days=30))
+    store.upsert(REG["bm_stack"], nov)
+    p = store.read(REG["system_prices"])
+    store.upsert(REG["system_prices"], p.assign(startTime=p.startTime - pd.Timedelta(days=30),
+                                                settlementDate=pd.to_datetime(p.settlementDate) - pd.Timedelta(days=30)))
+    write_bm(store, REG, now=datetime(2026, 12, 18, 12, tzinfo=UTC))
+    with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
+        ps2 = json.loads(f.read())
+    assert [r[0] for r in ps2["rows"]] == [hh - 48 * 30, hh - 480, hh] and set(ps2["partSizes"]) == {"2026-11", "2026-12"}
+
+    # new data in December changes its partition: December is recomputed, so the made-up sentinel row disappears
+    dec = store.read(REG["bm_stack"], pd.Timestamp("2026-12-01", tz="UTC"), None)
+    store.upsert(REG["bm_stack"], dec.assign(startTime=dec.startTime + pd.Timedelta(minutes=30)))
+    write_bm(store, REG, now=datetime(2026, 12, 18, 12, tzinfo=UTC))
+    with store.fs.open(f"{store.root}/web/bm/price_setters.json") as f:
+        rows = json.loads(f.read())["rows"]
+    assert hh - 480 not in [r[0] for r in rows] and hh - 48 * 30 in [r[0] for r in rows]
 
 
 def test_margin_rows_use_shortest_lead_time():
