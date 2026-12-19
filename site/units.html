@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GB Power Market · BM units</title>
+<link rel="icon" href="data:,">
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<link rel="stylesheet" href="style.css">
+<style>
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+  .controls select { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
+                     background: var(--surface-1); color: var(--text-primary); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 2px; font-size: 12px; color: var(--text-secondary); }
+  .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .legend .sw.faded { opacity: .3; }
+  .legend .sw.outlined { background: transparent !important; outline: 2px solid var(--text-primary); outline-offset: -2px; }
+  .chart.stack { height: 420px; }
+  .stackinfo { font-size: 12.5px; color: var(--text-secondary); margin-top: 4px; }
+  .stackinfo b { color: var(--text-primary); }
+  table.rank td, table.rank th { padding: 6px 8px; font-size: 12.5px; }
+  table.rank td, table.rank th { text-align: right; }
+  table.rank td.l, table.rank th.l { text-align: left; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .card-head .seg button { padding: 3px 10px; font-size: 12px; }
+  .split { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
+  .split h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  .controls input[type=search], .controls input[type=date] { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border);
+                     border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+  .controls input[type=search] { width: 300px; max-width: 70vw; }
+  .controls .navbtn { font: inherit; font-size: 13px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 6px;
+                      background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
+  .unitstats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin: 10px 0 6px; }
+  .unitstats > div { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .unitstats .l { font-size: 11.5px; color: var(--text-secondary); } .unitstats .v { font-size: 17px; font-weight: 650; }
+  @media (max-width: 1100px) { .unitstats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .unithead { font-size: 13px; color: var(--text-secondary); } .unithead b { color: var(--text-primary); font-size: 15px; }
+  .chart.short { height: 240px; }
+  .chart.mw { height: 340px; }
+  h3.sub { margin: 8px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+  [data-card="margin"].show-table h3.sub { display: none; } .chart.bo { height: 230px; }
+  table.rank tr.pick { cursor: pointer; } table.rank tr.pick:hover td { background: var(--grid); }
+  [data-card="unit"].show-table h3, [data-card="unit"].show-table #u-legend { display: none; }
+  details.browse { margin: 8px 0 4px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+  details.browse summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); }
+  details.browse .bctl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; font-size: 12.5px; color: var(--text-secondary); }
+  details.browse select { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
+                          background: var(--surface-1); color: var(--text-primary); max-width: 320px; }
+  details.browse .blist { max-height: 340px; overflow: auto; }
+  details.browse .more { font: inherit; font-size: 12.5px; margin: 6px 0 2px; padding: 3px 10px; border: 1px solid var(--border);
+                         border-radius: 6px; background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
+  .status { font-size: 12.5px; color: var(--text-muted); min-height: 1em; }
+</style>
+</head>
+<body>
+<div class="banner" id="banner" role="alert"></div>
+<header>
+  <h1>GB Power Market</h1>
+  <nav class="tabs" aria-label="Pages"><a href="./">Overview</a><a href="prices.html">Prices</a><a href="strategies.html">Strategies</a><a href="balancing.html">Balancing</a><a href="units.html" aria-current="page">BM units</a><a href="flexibility.html">Flexibility</a><a href="guide.html">Guide</a></nav>
+  <span class="meta" id="meta">Loading…</span>
+</header>
+
+<main>
+  <section class="grid">
+    <article class="card span-6">
+      <div class="card-head"><h2>Most active units</h2><span class="unit" id="units-unit">last 7 days</span>
+        <div class="controls"><div class="seg" role="group" aria-label="Period" id="topdays">
+          <button data-t="7" aria-pressed="true">7d</button><button data-t="30">30d</button></div></div>
+      </div>
+      <div style="overflow:auto" id="t-units"></div>
+      <p class="note">Ranked by total accepted volume (offers + bids). £k = indicative cashflow. Click a unit to open it in the unit explorer.</p>
+    </article>
+
+    <article class="card span-6">
+      <div class="card-head"><h2>Most active lead parties</h2><span class="unit" id="parties-unit">last 7 days</span></div>
+      <div style="overflow:auto" id="t-parties"></div>
+      <p class="note">Lead party = the company registered as responsible for the unit (often the trader or optimiser, not the owner). Click a party to list its units in the unit explorer below.</p>
+    </article>
+    <article class="card span-12" data-card="unit" id="unit-explorer">
+      <div class="card-head"><h2>Unit explorer</h2><span class="unit">one BM unit, one settlement day, live from Elexon</span>
+        <div class="controls">
+          <input type="search" id="u-search" list="u-list" placeholder="Unit code or site name, e.g. Pillswood" aria-label="BM unit" autocomplete="off">
+          <datalist id="u-list"></datalist>
+          <button class="navbtn" id="u-prev" aria-label="Previous day">‹</button>
+          <input type="date" id="u-day" aria-label="Settlement day">
+          <button class="navbtn" id="u-next" aria-label="Next day">›</button>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <details class="browse" id="u-browse">
+        <summary>Browse units by technology or lead party</summary>
+        <div class="bctl">
+          <label>Technology <select id="b-tech"><option value="">All</option></select></label>
+          <label>Lead party <select id="b-party"><option value="">All</option></select></label>
+          <span id="b-count"></span>
+        </div>
+        <div class="blist" id="b-list"></div>
+        <button class="more" id="b-more" hidden>Show more</button>
+      </details>
+      <div class="unithead" id="u-head"></div>
+      <div class="unitstats" id="u-stats"></div>
+      <div class="status" id="u-status"></div>
+      <h3 style="margin:8px 0 0;font-size:12.5px;font-weight:600;color:var(--text-secondary)">Output (MW): what the unit planned vs. what NESO instructed</h3>
+      <div class="legend" id="u-legend"></div>
+      <div class="chart mw" id="c-unit-mw"></div>
+      <h3 style="margin:4px 0 0;font-size:12.5px;font-weight:600;color:var(--text-secondary)">Submitted prices (£/MWh) for the first bid-offer pair each side</h3>
+      <div class="chart bo" id="c-unit-bo"></div>
+      <div class="table-wrap"></div>
+      <p class="note">PN = physical notification, the output the unit told NESO it planned (negative = consuming, e.g. a battery charging).
+        After instructions = PN changed by NESO's accepted bids and offers (the latest acceptance applies from its start time).
+        MEL / MIL = the maximum and minimum output it declared possible. Prices: the offer to go up by the first pair's MW and the bid to come down by it;
+        hover for every pair. Prices of ±£9,999 or more are placeholders meaning "not available" and are hidden. The Table button lists the acceptances.
+        Volumes and cashflows are Elexon's indicative settlement figures. Price-setting periods are counted for the last 30 days only.</p>
+    </article>
+  </section>
+</main>
+<footer id="footer"></footer>
+
+<script src="bm.js"></script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4b0b6f02732541bab278f3424e3b0bf9"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>
