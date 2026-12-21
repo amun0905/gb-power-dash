@@ -8,6 +8,7 @@ web/bm/units.json            BM unit list for the unit explorer: code, name, lea
                              and accepted MWh over the summary window (the page fetches unit detail from Elexon live)
 web/bm/margin.json           per settlement period: NESO's forecast de-rated margin and loss-of-load probability at the
                              shortest lead time published, alongside the imbalance price
+web/bm/costs.json            NESO's daily balancing (BSUoS) costs by category, since the start of the data
 web/bm/price_setters.json    for every settlement period since the start of the data: which technology's action
                              set the imbalance price (the PAR volume), on which side, and at what price
 """
@@ -359,6 +360,50 @@ def write_margin(store: Store, registry: dict[str, DatasetSpec], now) -> int:
     return len(rows)
 
 
+# ---------------------------------------------------------------- balancing costs (NESO)
+
+# chart category -> NESO columns summed into it; order = stacking/legend order
+COST_CATS = {
+    "Constraints": ["constraints"],
+    "Energy imbalance": ["energyImbalance"],
+    "Reserve": ["positiveReserve", "negativeReserve"],
+    "Frequency control": ["frequencyControl"],
+    "Other": ["other"],
+}
+
+
+def cost_days(costs: pd.DataFrame) -> dict:
+    """Daily totals (£k) per category by settlement day (UK), with the number of settlement periods behind each day
+    so the page can mark days NESO has only partly published."""
+    out = {"cats": list(COST_CATS), "days": [], "periods": [], "values": {c: [] for c in COST_CATS}}
+    if costs.empty:
+        return out
+    df = costs.drop_duplicates("startTime").copy()
+    df["day"] = _settlement_date(df.startTime)
+    for c, cols in COST_CATS.items():
+        df[c] = df[[x for x in cols if x in df]].sum(axis=1, min_count=1)
+    g = df.groupby("day")
+    tot = g[list(COST_CATS)].sum(min_count=1)
+    n = g.size()
+    out["days"] = list(tot.index)
+    out["periods"] = [int(v) for v in n.reindex(tot.index)]
+    for c in COST_CATS:
+        out["values"][c] = [_num(v / 1000, 1) for v in tot[c]]
+    return out
+
+
+def write_costs(store: Store, registry: dict[str, DatasetSpec], now) -> int:
+    if "balancing_costs" not in registry:
+        return 0
+    costs = store.read(registry["balancing_costs"], None, now + pd.Timedelta(days=1))
+    data = cost_days(costs)
+    store.write_json(f"{store.root}/web/bm/costs.json", {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "unit": "£k per settlement day", **data,
+        "attribution": attribution("neso_sql")}, compact=True)
+    return len(data["days"])
+
+
 def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
     now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     units = load_bmunits(store)
@@ -372,6 +417,10 @@ def write_bm(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
         write_margin(store, registry, now)
     except Exception as e:                       # margin is optional: never block the rest of the balancing export
         log.warning("margin export failed: %s", e)
+    try:
+        write_costs(store, registry, now)
+    except Exception as e:                       # costs are optional too
+        log.warning("balancing costs export failed: %s", e)
 
     # stack files: write missing days within STACK_DAYS, always rewrite the most recent days, prune old
     today = now.tz_convert(TZ).normalize()

@@ -77,7 +77,7 @@
 <main>
   <section class="kpis" id="kpis" aria-label="Headline figures for the last full day"></section>
   <nav class="jump" aria-label="On this page"><a href="#price-stack">Price stack</a><a href="#price-setters">Price setters</a><a href="#setter-trend">Over time</a><a href="#margin">Margin</a>
-    <a href="#volumes">Volumes</a><a href="#batteries">Batteries</a><a href="units.html">BM units and unit explorer →</a></nav>
+    <a href="#volumes">Volumes</a><a href="#costs">Cost of balancing</a><a href="#batteries">Batteries</a><a href="units.html">BM units and unit explorer →</a></nav>
 
   <section class="grid">
     <article class="card span-12" data-card="stack" id="price-stack">
@@ -180,6 +180,24 @@
       <div class="chart" id="c-daily"></div><div class="table-wrap"></div>
       <p class="note">Offers = units paid to increase output (or reduce demand); bids = units paid to reduce output. Cashflow: positive = paid to units, negative = paid by units.
         Days are settlement days (UK time); today is incomplete.</p>
+    </article>
+
+    <article class="card span-12" data-card="costs" id="costs">
+      <div class="card-head"><h2>Cost of balancing</h2><span class="unit" id="costs-unit">£m per day</span>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Range" id="crange">
+            <button data-r="90" aria-pressed="true">90 days</button><button data-r="365">1 year · weekly</button><button data-r="all">All · monthly</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="chart" id="c-costs"></div><div class="table-wrap"></div>
+      <p class="note">NESO's total cost of balancing the system (the costs recovered through BSUoS), split by why the money was spent. This covers more than the
+        cashflow view above: it includes NESO's trades outside the Balancing Mechanism, reserve and response contracts and other costs, and it groups spend by purpose
+        rather than by technology. Constraints = actions to keep flows within network limits, such as paying wind behind a constraint to turn down and plant elsewhere
+        to turn up; these are mostly tagged out of the imbalance price, so a day can set a cost record without the imbalance price moving much.
+        Energy imbalance can be negative when the system is mostly long. Reserve = positive and negative reserve; frequency control = response and fast reserve.
+        NESO publishes each day with the Initial Settlement run, about a week later, so the latest days are missing. Source: NESO Data Portal, Daily BSUoS cost data.</p>
     </article>
 
     <article class="card span-12" data-card="batbm" id="batteries">

@@ -297,6 +297,29 @@ datasets:
       price: float
       auctionId: float
 
+  balancing_costs:
+    description: NESO daily balancing (BSUoS) costs per settlement period by category, £ -- published about a week after the day
+    source: neso_sql
+    query: window
+    path: ""
+    time_column: startTime
+    keys: [startTime]
+    chunk_days: 366            # one SQL request per financial-year resource; NESO asks for at most 2 a minute
+    lookback_days: 10          # re-read the last 10 days: new days arrive with about a week's lag
+    start: "2024-01-01"
+    max_staleness_hours: 336   # normal lag is ~6 days; flag it if two weeks pass with nothing new
+    options:
+      kind: bsuos_costs
+      refresh_hours: 6
+    columns:
+      startTime: datetime
+      energyImbalance: float
+      frequencyControl: float
+      positiveReserve: float
+      negativeReserve: float
+      constraints: float
+      other: float
+
   cm_auctions:
     description: Capacity Market auctions -- clearing price £/kW/yr, target and awarded MW, storage de-rating factors
     source: neso_sql

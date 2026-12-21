@@ -11,6 +11,11 @@ several resources:
                               storage de-rating factors (1 h, 2 h, 4 h) used in each auction. Small; read whole.
   options.kind = cm_capacity  Capacity Market obligations awarded per auction and primary fuel type. Summed on
                               NESO's side from the CM Register's CMU table; read whole.
+  options.kind = bsuos_costs  Daily Balancing Services Use of System (BSUoS) cost data: NESO's balancing costs per
+                              settlement period, in six categories (energy imbalance, frequency control, positive and
+                              negative reserve, constraints, other). One resource per financial year ("Daily Balancing
+                              Costs 2026-2027"), so only the years overlapping the window are queried. Published with
+                              the Initial Settlement run, about a week after the day.
 
 NESO asks API users to keep to at most two Datastore requests a minute (and one catalogue request a second), so SQL
 calls are spaced MIN_SQL_INTERVAL_S apart, and only the EAC resources whose financial year overlaps the window are
@@ -39,6 +44,12 @@ API = "https://api.neso.energy/api/3/action"
 EAC_PACKAGE = "eac-auction-results"
 MIN_SQL_INTERVAL_S = 31.0          # NESO guidance: max 2 Datastore requests per minute
 CM_PACKAGE = "capacity-market-register"
+BSUOS_PACKAGE = "daily-balancing-costs-balancing-services-use-of-system"
+UK = "Europe/London"
+# NESO column -> our column (all £ per settlement period)
+BSUOS_COLUMNS = {"Energy Imbalance": "energyImbalance", "Frequency Control": "frequencyControl",
+                 "Positive Reserve": "positiveReserve", "Negative Reserve": "negativeReserve",
+                 "Constraints": "constraints", "Other": "other"}
 
 
 def parse_auction_name(name: str) -> tuple[pd.Timestamp | None, str | None, str | None]:
@@ -58,6 +69,23 @@ def fy_range(resource_name: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
         return None
     y = int(m.group(1))
     return pd.Timestamp(year=y, month=3, day=31, tz="UTC"), pd.Timestamp(year=y + 1, month=4, day=2, tz="UTC")
+
+
+def bsuos_fy_range(resource_name: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+    """'Daily Balancing Costs 2026-2027' covers settlement days 1 Apr 2026 - 31 Mar 2027 (returned as the UTC span
+    with a day of slack either side). Resources without two years in the name are not cost tables."""
+    m = re.search(r"(\d{4})\s*-\s*(\d{4})", resource_name)
+    if not m:
+        return None
+    y = int(m.group(1))
+    return pd.Timestamp(year=y, month=3, day=31, tz="UTC"), pd.Timestamp(year=y + 1, month=4, day=2, tz="UTC")
+
+
+def sp_start(dates: pd.Series, periods: pd.Series) -> pd.Series:
+    """Settlement date + period -> UTC start time. Periods count half hours from UK local midnight, so clock-change
+    days have 46 or 50 of them; adding (period - 1) x 30 min to the UTC instant of local midnight handles both."""
+    midnight = pd.to_datetime(dates.astype(str).str[:10]).dt.tz_localize(UK).dt.tz_convert("UTC")
+    return midnight + pd.to_timedelta((pd.to_numeric(periods) - 1) * 30, unit="min")
 
 
 class NesoSqlClient:
@@ -112,6 +140,8 @@ class NesoSqlClient:
             yield self._cm_auctions()
         elif kind == "cm_capacity":
             yield self._cm_capacity()
+        elif kind == "bsuos_costs":
+            yield from self._bsuos(spec, start, end)
         else:
             raise ValueError(f"{spec.name}: unknown options.kind '{kind}' for source neso_sql")
 
@@ -144,6 +174,28 @@ class NesoSqlClient:
                 "price": pd.to_numeric(df.clearingPrice, errors="coerce"),
                 "auctionId": pd.to_numeric(df.auctionID, errors="coerce"),
             })
+
+    def _bsuos(self, spec: DatasetSpec, start: datetime, end: datetime) -> Iterator[pd.DataFrame]:
+        t0, t1 = pd.Timestamp(start).tz_convert("UTC"), pd.Timestamp(end).tz_convert("UTC")
+        # settlement days (UK) touched by the window, inclusive
+        lo, hi = t0.tz_convert(UK).strftime("%Y-%m-%d"), t1.tz_convert(UK).strftime("%Y-%m-%d")
+        cols = ",".join(f'"{c}"' for c in BSUOS_COLUMNS)
+        res = [r for r in self.resources(BSUOS_PACKAGE) if re.search(r"daily balancing costs", r["name"], re.I)]
+        if not res:
+            raise RuntimeError(f"No 'Daily Balancing Costs' resources in NESO dataset {BSUOS_PACKAGE}")
+        for r in res:
+            span = bsuos_fy_range(r["name"])
+            if span is None or t1 <= span[0] or t0 >= span[1]:
+                continue                     # a financial year outside the window
+            df = self.sql(f'SELECT "SETT_DATE","SETT_PERIOD",{cols} FROM "{r["id"]}" '
+                          f"WHERE \"SETT_DATE\" >= '{lo}' AND \"SETT_DATE\" <= '{hi}'")
+            if df.empty:
+                continue
+            log.info("%s: %s %s..%s -> %d rows", spec.name, r["name"], lo, hi, len(df))
+            out = pd.DataFrame({"startTime": sp_start(df.SETT_DATE, df.SETT_PERIOD)})
+            for src, dst in BSUOS_COLUMNS.items():
+                out[dst] = pd.to_numeric(df.get(src), errors="coerce")
+            yield out
 
     def _cm_auctions(self) -> pd.DataFrame:
         static = self.sql(

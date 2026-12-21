@@ -226,3 +226,55 @@ def test_cm_tables_refresh_at_most_daily(tmp_path):
     update(REG["cm_auctions"], store, client=Fake(), now=datetime(2026, 12, 18, 10, tzinfo=UTC))
     assert update(REG["cm_auctions"], store, client=Fake(), now=datetime(2026, 12, 18, 10, 30, tzinfo=UTC)).get("skipped")
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------- NESO daily balancing (BSUoS) costs
+
+def bsuos_rows(date, n=48, constraints=1000.0):
+    return [{"SETT_DATE": f"{date}T00:00:00", "SETT_PERIOD": sp, "Energy Imbalance": -100.0, "Frequency Control": 10.0,
+             "Positive Reserve": 5.0, "Negative Reserve": 1.0, "Constraints": constraints, "Other": 2.0}
+            for sp in range(1, n + 1)]
+
+
+def test_sp_start_handles_clock_changes():
+    from gbdash.sources.neso_sql import sp_start
+    # winter: SP1 = 00:00 UTC; summer: SP1 = 23:00 UTC the day before; 25 Oct 2026 (50 periods): SP3 = 01:00 BST
+    t = sp_start(pd.Series(["2026-11-26", "2026-07-01", "2026-10-25", "2026-10-25"]), pd.Series([1, 1, 3, 50]))
+    assert list(t) == [pd.Timestamp("2026-11-26T00:00Z"), pd.Timestamp("2026-06-30T23:00Z"),
+                       pd.Timestamp("2026-10-25T00:00Z"), pd.Timestamp("2026-10-25T23:30Z")]
+
+
+@responses.activate
+def test_bsuos_queries_only_overlapping_financial_years():
+    from gbdash.sources.neso_sql import bsuos_fy_range
+    assert bsuos_fy_range("Daily Balancing Costs 2026-2027")[0] == pd.Timestamp("2026-03-31", tz="UTC")
+    assert bsuos_fy_range("Missing Settlement Periods since January 2017") is None
+    add_package("daily-balancing-costs-balancing-services-use-of-system", [
+        {"id": "fy25", "name": "Daily Balancing Costs 2025-2026", "datastore_active": True},
+        {"id": "fy26", "name": "Daily Balancing Costs 2026-2027", "datastore_active": True},
+        {"id": "miss", "name": "Missing Settlement Periods since January 2017", "datastore_active": False},
+    ])
+    responses.add(responses.GET, f"{API}/datastore_search_sql",
+                  json={"success": True, "result": {"records": bsuos_rows("2026-11-26")}})
+    client = NesoSqlClient(min_interval=0)
+    frames = list(client.fetch(REG["balancing_costs"], datetime(2026, 11, 26, tzinfo=UTC), datetime(2026, 11, 27, tzinfo=UTC)))
+    sqls = [sql_of(c) for c in responses.calls if "datastore_search_sql" in c.request.url]
+    assert len(sqls) == 1 and '"fy26"' in sqls[0] and "'2026-11-26'" in sqls[0] and "'2026-11-27'" in sqls[0]
+    df = normalise(frames[0], REG["balancing_costs"])
+    assert len(df) == 48 and df.startTime.min() == pd.Timestamp("2026-11-26T00:00Z")
+    assert df.constraints.sum() == 48000 and df.energyImbalance.iloc[0] == -100
+
+
+def test_cost_days_groups_by_settlement_day_and_category():
+    from gbdash.export_bm import cost_days
+    from gbdash.sources.neso_sql import sp_start
+    raw = pd.DataFrame(bsuos_rows("2026-11-26") + bsuos_rows("2026-11-27", n=20, constraints=500.0))
+    df = pd.DataFrame({"startTime": sp_start(raw.SETT_DATE, raw.SETT_PERIOD), "energyImbalance": raw["Energy Imbalance"],
+                       "frequencyControl": raw["Frequency Control"], "positiveReserve": raw["Positive Reserve"],
+                       "negativeReserve": raw["Negative Reserve"], "constraints": raw["Constraints"], "other": raw["Other"]})
+    out = cost_days(df)
+    assert out["days"] == ["2026-11-26", "2026-11-27"] and out["periods"] == [48, 20]
+    assert out["cats"][0] == "Constraints"
+    assert out["values"]["Constraints"] == [48.0, 10.0]                 # £k
+    assert out["values"]["Reserve"] == [0.3, 0.1]                       # positive + negative reserve
+    assert out["values"]["Energy imbalance"] == [-4.8, -2.0]

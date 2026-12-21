@@ -41,7 +41,7 @@ ATTRIBUTIONS = {
     "elexon_bm": "Contains BMRS data © Elexon Limited copyright and database right",
     "entsoe": "Day-ahead prices: ENTSO-E Transparency Platform",
     "neso": "GB day-ahead (N2EX) prices: NESO Data Portal, NESO Open Data Licence",
-    "neso_sql": "Ancillary-service auctions and Capacity Market Register: NESO Data Portal, NESO Open Data Licence",
+    "neso_sql": "Ancillary-service auctions, Capacity Market Register and daily balancing (BSUoS) costs: NESO Data Portal, NESO Open Data Licence",
     "ecb": "EUR/GBP reference rate: European Central Bank",
 }
 

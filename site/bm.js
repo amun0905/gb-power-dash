@@ -613,6 +613,62 @@
   el("trend-legend")?.addEventListener("click", (e) => { const b = e.target.closest("button[data-c]"); if (!b) return;
     const c = b.dataset.c; if (thidden.has(c)) thidden.delete(c); else thidden.add(c); drawTrend(); });
 
+  // ---------- cost of balancing (NESO daily BSUoS costs) ----------
+  let COSTS = null, CRANGE = "90";
+  const COST_VAR = { "Constraints": "--ic-2", "Energy imbalance": "--ic-1", "Reserve": "--ic-4", "Frequency control": "--ic-3", "Other": "--non-bm" };
+  async function loadCosts() { COSTS = await getJson(`${BASE}costs.json`); }
+  const fmtMonth = (d) => new Intl.DateTimeFormat("en-GB", { month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(d + "T12:00Z"));
+  function drawCosts() {
+    if (!COSTS || !COSTS.days.length || !el("c-costs")) return;
+    const C = COSTS, cats = C.cats, nAll = C.days.length;
+    // buckets: last 90 days daily, last year weekly (Monday start), or everything monthly
+    let i0 = 0, keyOf = (d) => d, label = fmtDay, unitTxt = "£m per day";
+    if (CRANGE === "90") i0 = Math.max(0, nAll - 90);
+    else if (CRANGE === "365") { i0 = Math.max(0, nAll - 365); while (i0 < nAll - 1 && weekOf(C.days[i0]) !== C.days[i0]) i0++;   // start on a Monday
+      keyOf = weekOf; label = (k) => "w/c " + fmtDay(k); unitTxt = "£m per week"; }
+    else { keyOf = (d) => d.slice(0, 7) + "-01"; label = fmtMonth; unitTxt = "£m per month"; }
+    const keys = [], idx = new Map(), sums = Object.fromEntries(cats.map((c) => [c, []])), per = [], nd = [];
+    for (let i = i0; i < nAll; i++) {
+      const k = keyOf(C.days[i]);
+      if (!idx.has(k)) { idx.set(k, keys.length); keys.push(k); cats.forEach((c) => sums[c].push(0)); per.push(0); nd.push(0); }
+      const j = idx.get(k);
+      cats.forEach((c) => { sums[c][j] += C.values[c][i] || 0; });
+      per[j] += C.periods[i]; nd[j]++;
+    }
+    const m = (v) => Math.round(v / 10) / 100;                  // £k -> £m, 2 dp
+    const total = keys.map((k, j) => cats.reduce((a, c) => a + sums[c][j], 0));
+    // a bucket is partial if NESO has not published all of it yet (a day short of periods, a week or month short of days)
+    const daysIn = (k) => CRANGE === "365" ? 7 : new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).getUTCDate();
+    const partial = keys.map((k, j) => CRANGE === "90" ? per[j] < 46 : nd[j] < daysIn(k));
+    const last = C.days[nAll - 1];
+    el("costs-unit").textContent = `${unitTxt} · to ${fmtDay(last)} ${last.slice(0, 4)}`;
+    const series = cats.map((c) => ({ name: c, type: "bar", stack: "cost", barMaxWidth: 26, itemStyle: { color: css(COST_VAR[c] || "--non-bm"), borderWidth: 0 },
+      data: sums[c].map((v, j) => partial[j] ? { value: m(v), itemStyle: { opacity: 0.4 } } : m(v)) }));
+    charts.costs.setOption({
+      animation: false,
+      textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: css("--text-secondary") },
+      grid: { left: 56, right: 16, top: 36, bottom: 28 },
+      legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 10, itemHeight: 10, itemGap: 12, data: cats,
+                textStyle: { color: css("--text-secondary"), fontSize: 12 } },
+      xAxis: { type: "category", data: keys.map(label), axisTick: { show: false }, axisLine: { lineStyle: { color: css("--grid") } },
+               axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true } },
+      yAxis: { type: "value", axisLabel: { color: css("--text-muted"), fontSize: 11, formatter: (v) => (v < 0 ? "−£" : "£") + Math.abs(v) + "m" },
+               splitLine: { lineStyle: { color: css("--grid") } } },
+      tooltip: { trigger: "axis", transitionDuration: 0, confine: true, axisPointer: { type: "shadow" },
+                 backgroundColor: css("--surface-1"), borderColor: css("--border"), textStyle: { color: css("--text-primary"), fontSize: 12 },
+                 formatter: (ps) => { const j = ps[0].dataIndex;
+                   const rows = cats.map((c) => [c, sums[c][j]]).filter(([, v]) => v).sort((a, b) => b[1] - a[1])
+                     .map(([c, v]) => `<tr><td><span class="sw" style="background:${css(COST_VAR[c])}"></span>${c}</td><td style="text-align:right;padding-left:12px">${gbp(v / 1000, 2)}m</td></tr>`).join("");
+                   const note = !partial[j] ? "" : `<div style="color:${css("--text-muted")};margin-top:4px">Partly published: ${
+                     CRANGE === "90" ? `${per[j]} settlement periods` : `${nd[j]} of ${daysIn(keys[j])} days`}</div>`;
+                   return `<b>${ps[0].axisValue}</b><table style="font-size:12px;margin-top:4px">${rows}<tr><td><b>Total</b></td><td style="text-align:right;padding-left:12px"><b>${gbp(total[j] / 1000, 2)}m</b></td></tr></table>${note}`;
+                 } },
+      series,
+    }, true);
+    setTable("costs", [CRANGE === "90" ? "Day" : CRANGE === "365" ? "Week starting" : "Month", ...cats.map((c) => `${c} £m`), "Total £m"],
+      keys.map((k, j) => [label(k), ...cats.map((c) => num(sums[c][j] / 1000, 2)), num(total[j] / 1000, 2)]).reverse());
+  }
+
   // ---------- table view ----------
   const tables = {};
   function setTable(key, head, rows) {
@@ -646,6 +702,7 @@
   seg("srange", "r", (v) => { SRANGE = v; }, drawSetters);
   seg("mrange", "r", (v) => { MRANGE = v; }, drawMargin);
   seg("twin", "w", (v) => { TWIN = +v; }, drawTrend);
+  seg("crange", "r", (v) => { CRANGE = v; }, drawCosts);
   seg("tside", "s", (v) => { TSIDE = v; }, drawTrend);
   el("day")?.addEventListener("change", (e) => loadDay(e.target.value, true).catch(showError));
   el("sp")?.addEventListener("change", (e) => { SPI = +e.target.value; SIDE = null; drawStack(); });
@@ -663,6 +720,7 @@
         drawKpis(); drawDaily(); drawBatBm();
         loadSetters().then(() => { drawSetters(); drawTrend(); }).catch((e) => console.warn("price setters:", e));
         loadMargin().then(drawMargin).catch((e) => console.warn("margin:", e));
+        loadCosts().then(drawCosts).catch((e) => console.warn("costs:", e));
         const atLatest = !DAY || DAY === S.stack_dates[S.stack_dates.length - 1];
         fillDays();
         if (first || atLatest) { delete cache[DAY]; await loadDay(DAY, !first); }
@@ -681,6 +739,7 @@
   charts.margin = mkChart("c-margin");
   charts.marginPrice = mkChart("c-margin-price");
   link([charts.margin, charts.marginPrice]);
+  charts.costs = mkChart("c-costs");
   charts.trend = mkChart("c-trend");
   charts.trendPrice = mkChart("c-trend-price");
   link([charts.trend, charts.trendPrice]);
@@ -689,7 +748,7 @@
   link([charts.unitMw, charts.unitBo]);
   window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    if (IS_MARKET) { drawStack(); drawDaily(); drawSetters(); drawTrend(); drawBatBm(); drawMargin(); }
+    if (IS_MARKET) { drawStack(); drawDaily(); drawSetters(); drawTrend(); drawBatBm(); drawMargin(); drawCosts(); }
     if (IS_UNITS) { drawTop(); drawUnit(); }
   });
   load(true);
