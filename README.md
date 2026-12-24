@@ -1,7 +1,5 @@
 # gb-power-dash
 
-**What set the GB power price, and what was it worth?**
-
 An open dashboard for the GB power market, built entirely on public data. It shows prices, generation and flows, works out
 which technology set the imbalance price in each half hour, and tests what those prices would have been worth to a trader or
 a battery.
