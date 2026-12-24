@@ -165,7 +165,3 @@ Link straight to a unit with `units.html?unit=T_SEAB-1&day=2026-12-17#unit-explo
 - NESO Data Portal, NESO Open Data Licence
 - ENTSO-E Transparency Platform
 - European Central Bank reference rates
-
-Keep these credits wherever the data is displayed, and check each source's terms before any commercial use.
-
-For information only; not trading or investment advice.
