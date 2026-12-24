@@ -607,8 +607,11 @@
       tooltip: { ...tipBox, trigger: "axis", formatter: (ps) => `${header(ps[0].dataIndex)}<br>Average imbalance price: <b>${gbp(ps[0].value[1], 0)}</b>` },
       series: [{ name: "Average imbalance price", type: "line", showSymbol: false, data: xs.map((d, j) => [t(d), price[j] == null ? null : Math.round(price[j])]),
         lineStyle: { width: 2, color: cP }, itemStyle: { color: cP } }] }, true);
-    setTable("trend", ["Window ending", ...cats.map((c) => `${c} %`), "Avg imbalance price"],
-      xs.map((d, j) => [`${fmtDay(d)} ${d.slice(0, 4)}`, ...cats.map((c) => share[c][j] == null ? "–" : num(share[c][j], 0)), gbp(price[j])]).reverse());
+    // each technology gets two columns: how often it set the price, and the average price it set
+    setTable("trend", ["Window ending", ...cats.flatMap((c) => [`${c} %`, `${c} avg £/MWh`]), "Avg imbalance price"],
+      xs.map((d, j) => [`${fmtDay(d)} ${d.slice(0, 4)}`,
+        ...cats.flatMap((c) => share[c][j] == null ? ["–", "–"] : [num(share[c][j], 0), avgSet[c][j] == null ? "–" : gbp(avgSet[c][j])]),
+        gbp(price[j])]).reverse());
   }
   el("trend-legend")?.addEventListener("click", (e) => { const b = e.target.closest("button[data-c]"); if (!b) return;
     const c = b.dataset.c; if (thidden.has(c)) thidden.delete(c); else thidden.add(c); drawTrend(); });
