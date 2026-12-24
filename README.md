@@ -1,47 +1,104 @@
 # gb-power-dash
 
-Data pipeline for a GB power-market dashboard built on public data. This first layer
-collects, cleans and stores the data. The website reads from the same store later.
+**What set the GB power price, and what was it worth?**
+
+An open dashboard for the GB power market, built entirely on public data. It shows prices, generation and flows, works out
+which technology set the imbalance price in each half hour, and tests what those prices would have been worth to a trader or
+a battery.
+
+**Live site: https://amun0905.github.io/gb-power-dash/** (data refreshed about every 30 minutes)
+
+## What's on it
+
+| tab | what it shows |
+|---|---|
+| [Overview](https://amun0905.github.io/gb-power-dash/) | generation mix and demand, market index vs system price, net imbalance volume, interconnector flows |
+| [Prices](https://amun0905.github.io/gb-power-dash/prices.html) | GB day-ahead vs short-term prices, day-ahead prices in neighbouring markets, spreads and flows |
+| [Strategies](https://amun0905.github.io/gb-power-dash/strategies.html) | backtest of simple day-ahead, intraday and imbalance positions, by EFA block, Peak and Baseload |
+| [Balancing](https://amun0905.github.io/gb-power-dash/balancing.html) | imbalance price stack, price setters, de-rated margin, accepted volumes, cost of balancing, battery earnings |
+| [BM units](https://amun0905.github.io/gb-power-dash/units.html) | most active units and lead parties, and an explorer for one unit on one day |
+| [Flexibility](https://amun0905.github.io/gb-power-dash/flexibility.html) | what a battery could earn, ancillary-service auctions, Capacity Market auctions |
+| [Guide](https://amun0905.github.io/gb-power-dash/guide.html) | an informal guide to how the GB power market works |
+
+## How it works
 
 ```
  GitHub Actions (cron, every 30 min)          Object storage (Cloudflare R2 / B2 / S3)
  ┌───────────────────────────────┐            ┌──────────────────────────────────────┐
- │ gbdash update                 │  Parquet   │ catalog.json                         │
- │  fetch → validate → upsert ───┼──────────► │ generation_fuelinst/2026-11.parquet  │
- │ gbdash status --fail-on-stale │            │ system_prices/_manifest.json  ...    │
+ │ gbdash update                 │  Parquet   │ <dataset>/2026-11.parquet            │
+ │  fetch → validate → upsert ───┼──────────► │ <dataset>/_manifest.json             │
+ │ gbdash export ────────────────┼──────────► │ web/*.json  (ready-made chart data)  │
+ │ gbdash status --fail-on-stale │   JSON     │ catalog.json                         │
  └───────────────────────────────┘            └──────────────────┬───────────────────┘
-        ▲ Elexon Insights API (free, no key)                     │ read directly
+        ▲ Elexon, NESO, ENTSO-E, ECB                             │ read by the browser
                                                                  ▼
-                                                     Website / dashboard (next step)
+                                               Static site on GitHub Pages (site/, ECharts)
 ```
 
-No server of your own needs to be running. GitHub runs the job on its machines, and the data lives in a bucket.
+There is no server to run. GitHub runs the jobs, the data lives in a bucket, and the pages load small pre-aggregated JSON
+files. The unit explorer is the exception: it fetches its data live from the Elexon API in the browser.
 
-## Datasets (v1)
+## Data
 
-| name | what | resolution |
-|---|---|---|
-| `generation_fuelinst` | generation by fuel type, including interconnectors (FUELINST) | 5 min |
-| `demand_indo` | initial national demand outturn (INDO) | 30 min |
-| `market_index_mid` | Market Index Data price and volume (MID) | 30 min |
-| `system_prices` | system (imbalance) price and net imbalance volume | 30 min |
+| dataset | what | source | history from |
+|---|---|---|---|
+| `generation_fuelinst` | generation by fuel type and interconnector, 5 min | Elexon | Jan 2024 |
+| `demand_indo` | initial national demand outturn, 30 min | Elexon | Jan 2024 |
+| `market_index_mid` | Market Index Data price and volume, 30 min | Elexon | Jan 2024 |
+| `system_prices` | system (imbalance) price and net imbalance volume, 30 min | Elexon | Jan 2024 |
+| `derated_margin` | forecast de-rated margin and loss-of-load probability, 30 min | Elexon | Jan 2025 |
+| `bm_stack` | indicative imbalance price stack, 30 min | Elexon | Jan 2025 |
+| `bm_volumes` | accepted MWh per BM unit, 30 min | Elexon | Sep 2026 |
+| `bm_cashflows` | indicative £ per BM unit, 30 min | Elexon | Sep 2026 |
+| `da_gb_n2ex` | GB day-ahead price (Nord Pool N2EX), hourly | NESO Data Portal | Jan 2024 |
+| `da_europe` | day-ahead prices for FR, BE, NL, NO2, DK1, IE-SEM, DE-LU | ENTSO-E | Jan 2024 |
+| `fx_eurgbp` | GBP per EUR reference rate, daily | ECB | Jan 2024 |
+| `as_auctions` | ancillary-service auction results (cleared MW, clearing price) | NESO Data Portal | Jan 2024 |
+| `balancing_costs` | daily balancing (BSUoS) costs by category; published about a week in arrears | NESO Data Portal | Jan 2024 |
+| `cm_auctions` | Capacity Market clearing prices, target and awarded MW, storage de-rating | NESO Data Portal | 2016 |
+| `cm_capacity` | Capacity Market obligations by fuel | NESO Data Portal | 2016 |
 
-To add a dataset, add a block to `config/datasets.yaml`. For a new *source* (NESO, ENTSO-E,
-Carbon Intensity), add a client in `src/gbdash/sources/` that implements `fetch(spec, start, end)`.
+"History from" is the configured start in `config/datasets.yaml`; the history has to be loaded once with a backfill.
+The `da_europe` dataset needs an `ENTSOE_API_TOKEN`. Without it, the dataset is skipped with a warning.
 
-## How robustness is handled
+## Methods and caveats
 
-- **Idempotent upserts.** Rows are de-duplicated on `keys`. When a row is published more than
-  once, the latest `version_column` (e.g. `publishTime`) wins, so re-runs never create duplicates.
+**Market Index Price (MIP).** The volume-weighted average of all Market Index Data providers' prices for each half hour. In
+practice this is EPEX SPOT, because N2EX reports no volume.
+
+**Price setters.** The technology of the accepted action(s) carrying the PAR volume, which is the last MWh left after tagging
+and so sets the price. If that MWh is split, the technology with most of it wins. "None" means that no action was left after
+tagging.
+
+**Strategies.** 1 MW held in every hour of a block. Positions are bought day-ahead and closed at MIP or the system price, or
+bought at MIP and settled at the system price. MIP is an index rather than an executable price, and there are no fees,
+bid-ask spread or slippage. Treat the results as a description of past spreads, not as achievable returns.
+
+**What could a battery earn?** £ per MW per day for a 1 MW / 2 MWh battery doing one thing all day, before costs. The streams
+are alternatives, not a total, except the Capacity Market, which is paid on top. They are upper bounds: wholesale arbitrage
+assumes perfect foresight of day-ahead prices, 88% round-trip efficiency and at most two cycles a day. The Balancing tab
+shows what batteries earned in the Balancing Mechanism.
+
+**Batteries.** Elexon's reference data has no battery fuel type, so batteries are identified from unit names, lead parties
+and unit codes. Some may still show as Other.
+
+**Balancing data is indicative.** Stacks, volumes and cashflows are Elexon's indicative figures.
+
+## Reliability
+
+- **Idempotent upserts.** Rows are de-duplicated on `keys`. When a row is published more than once, the latest
+  `version_column` (e.g. `publishTime`) wins, so re-runs never create duplicates.
 - **Revisions and late data.** Every update re-fetches `lookback_days` before the newest stored row.
-- **Schema guard.** Only the declared columns are kept and their types are enforced. If a key or
-  time column disappears upstream, the run fails loudly and the error lists the columns the API actually returned.
+- **Schema guard.** Only declared columns are kept and their types are enforced. If a key or time column disappears upstream,
+  the run fails loudly and lists the columns the API returned.
 - **Retries.** 429 and 5xx responses are retried with exponential back-off, and `Retry-After` is honoured.
-- **Atomic writes and no overlapping runs.** Files are replaced whole, and the workflow `concurrency` group serialises writers.
-- **Resumable backfill.** History loads month by month. Months that are already complete are skipped, so you can just re-run after a failure.
-- **Monitoring.** `gbdash status --fail-on-stale` fails the job when data is older than
-  `max_staleness_hours`, and GitHub then emails you. `_manifest.json` and `catalog.json` record rows, time range and last update.
-- **Keep-alive.** GitHub disables cron jobs after 60 days with no repo activity. The workflow re-enables itself on every run.
+- **Isolated failures.** One broken feed doesn't stop the others from updating.
+- **No overlapping runs.** Files are replaced whole, and the workflow `concurrency` group serialises writers.
+- **Resumable backfill.** History loads month by month and finished months are skipped, so re-run after a failure. The site
+  shows a notice while a backfill pauses updates.
+- **Monitoring.** `gbdash status --fail-on-stale` fails the job when data is older than `max_staleness_hours`, and GitHub
+  then emails you.
+- **Keep-alive.** GitHub disables cron jobs after 60 days with no repo activity, so the workflow re-enables itself on every run.
 
 ## Run locally
 
@@ -50,110 +107,67 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 pytest -q                                   # offline tests (mocked API)
 gbdash list
-gbdash update                               # first run: last 7 days into ./data
+gbdash update                               # recent data into ./data
 gbdash backfill system_prices --start 2025-01-01
+gbdash export                               # JSON for the website
 gbdash status
 ```
 
-## Deploy (one-off, about 15 minutes)
+To preview the site, run `python -m http.server 8000` from the repo root and open
+`http://localhost:8000/site/?data=/data/web/overview.json`. The `data` parameter points the Overview at
+your local file. For the other tabs, temporarily set `DATA_URL` in `site/config.js` to `/data/web/overview.json`.
 
-1. **Bucket.** Create a Cloudflare R2 bucket, e.g. `gb-power-data`. The free tier gives 10 GB and free egress.
-   Create an R2 API token with *Object Read & Write* on that bucket.
-2. **GitHub repo.** Push this folder. Then go to *Settings → Secrets and variables → Actions*:
+## Deploy your own
+
+1. **Bucket.** Create a Cloudflare R2 bucket, e.g. `gb-power-data`, and an API token with *Object Read & Write* on it. The site
+   reads `web/` in the browser, so the bucket needs public read access and a CORS rule that allows your site's address.
+2. **Settings.** In *Settings → Secrets and variables → Actions*, add:
    - Variable `GBDASH_STORE` = `s3://gb-power-data`
    - Secret `GBDASH_S3_ENDPOINT` = `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`
-   - Secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` = the R2 token's keys
-3. **History.** Go to *Actions → backfill → Run workflow*.
-4. **Live updates.** The `update-data` workflow now runs at :07 and :37 every hour.
+   - Secrets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` = the R2 token's keys
+   - Secret `ENTSOE_API_TOKEN` (optional)
+3. **History.** Run *Actions → backfill* with the datasets you want. `bm_stack` needs about one request per half hour and side,
+   so load it in chunks of six to eight months (about 2 hours each), e.g. `2025-01-01` to `2025-08-01`.
+4. **Live updates.** The `update-data` workflow runs at :07 and :37 every hour.
+5. **Website.** Set your bucket's public URL in `site/config.js`, then choose *Settings → Pages → Source: GitHub Actions*.
 
-## Licence and attribution
+## Extending it
 
-Elexon data is used under the BMRS Data Licence. Show *"Contains BMRS data © Elexon Limited
-copyright and database right"* wherever the data is displayed (the manifests carry this text).
-Check each source's terms before any commercial use.
+| to change | look at |
+|---|---|
+| a dataset | a block in `config/datasets.yaml` |
+| a data source | a client in `src/gbdash/sources/` that implements `fetch(spec, start, end)` |
+| what a tab shows | `src/gbdash/export*.py` (the JSON) and `site/*.html` (the page) |
+| the technology mapping | `tech_of` in `src/gbdash/export_bm.py`; bump `SETTER_VERSION` to rebuild the price-setter history |
+| the guide | `site/guide.html`; give each new heading an `id` and add it to the contents list |
 
-## Prices tab (`site/prices.html`)
+Link straight to a unit with `units.html?unit=T_SEAB-1&day=2026-12-17#unit-explorer`, or to a guide section with
+`guide.html#balancing-mechanism`.
 
-| dataset | source | notes |
-|---|---|---|
-| `da_gb_n2ex` | NESO Data Portal (Nord Pool N2EX) | GB day-ahead £/MWh, published daily; NESO Open Data Licence |
-| `da_europe` | ENTSO-E Transparency Platform (A44) | FR, BE, NL, NO2, DK1, IE-SEM, DE-LU in EUR; needs the `ENTSOE_API_TOKEN` secret |
-| `fx_eurgbp` | ECB reference rate | GBP per EUR, used to convert continental prices |
+<details>
+<summary>Implementation notes</summary>
 
-`gbdash export` also writes `web/prices.json` (hourly, 30 days back plus tomorrow).
-If `ENTSOE_API_TOKEN` is missing, the ENTSO-E dataset is skipped with a warning rather than failing the run.
+- **Elexon balancing endpoints.** `bm_stack` uses `/balancing/settlement/stack/all/{offer|bid}/{date}/{period}`; `bm_volumes`
+  and `bm_cashflows` use `/balancing/settlement/indicative/{volumes|cashflows}/all/{side}/{date}[/{period}]`. For volumes, the
+  "Tagged" data type is the total accepted.
+- **BM unit reference data** (`/reference/bmunits/all`) is cached in the store at `ref/bmunits.json` and refreshed daily.
+- **`web/bm/price_setters.json`** holds one row per settlement period: `[half-hours since epoch, category index (-1 = none),
+  side (1 offer / -1 bid), system price]`. Each run recomputes the last 2 days and any month whose stack partition has changed.
+- **`web/bm/stack/YYYY-MM-DD.json`** is kept for the last 30 days.
+- **Unit explorer.** The level after accepted bids and offers is rebuilt from BOALF; the latest acceptance wins from its start
+  time. Its script, `site/bm.js`, is shared with the Balancing tab.
+- **NESO Data Portal.** The current financial year and the yearly archives are separate resources, found by name on each run.
+- **Battery revenue method.** See the docstring of `src/gbdash/export_flex.py`.
 
-## Strategies tab (`site/strategies.html`)
+</details>
 
-A backtest of buying 1 MW in the N2EX day-ahead auction for each hour of a block (EFA 1–6, Peak, Baseload),
-then closing the position by selling at MID or by settling at the system price. `gbdash export` writes
-`web/strategies.json` with daily P&L, traded MWh, possible MWh and an hour × month spread heatmap, starting from `da_gb_n2ex.start`.
-MID is a volume-weighted index rather than an executable price, and the backtest includes no fees or slippage.
+## Data credits
 
-## Balancing tab (`site/balancing.html`)
+- Contains BMRS data © Elexon Limited copyright and database right, used under the BMRS Data Licence
+- NESO Data Portal, NESO Open Data Licence
+- ENTSO-E Transparency Platform
+- European Central Bank reference rates
 
-| dataset | Elexon endpoint | notes |
-|---|---|---|
-| `bm_stack` | `/balancing/settlement/stack/all/{offer\|bid}/{date}/{period}` | indicative imbalance price stack, one request per period and side |
-| `bm_volumes` | `/balancing/settlement/indicative/volumes/all/{side}/{date}[/{period}]` | accepted MWh per BM unit ("Tagged" data type = total accepted) |
-| `bm_cashflows` | `/balancing/settlement/indicative/cashflows/all/{side}/{date}[/{period}]` | indicative £ per BM unit |
+Keep these credits wherever the data is displayed, and check each source's terms before any commercial use.
 
-BM unit reference data (`/reference/bmunits/all`) is cached in the store at `ref/bmunits.json` and refreshed daily; it maps
-units to technology and lead party. `gbdash export` writes `web/bm/summary.json` plus one stack file per day
-(`web/bm/stack/YYYY-MM-DD.json`, last 30 days). History starts at the datasets' `start` (2026-09-01); load it with the
-backfill workflow (datasets `bm_stack bm_volumes bm_cashflows`, about an hour because the stack needs one request per period).
-
-**Longer history.** `bm_stack` and `derated_margin` start in January 2025. The stack needs about one request per half hour and
-side, so load it in chunks that each fit in one backfill run (about 2 hours each), e.g. `bm_stack` with start/end
-`2025-01-01`/`2025-08-01`, then `2025-08-01`/`2026-03-01`, then `2026-03-01`/`2026-09-01`. A run that is stopped can be
-re-run: finished months are skipped. The price-setter file picks up backfilled months automatically: it rebuilds any
-month whose stack partition has changed.
-
-**Price setters.** `web/bm/price_setters.json` holds one row per settlement period since the start of the data:
-`[half-hours since epoch, category index (-1 = none), side (1 offer / -1 bid), system price]`. The category is the
-technology of the accepted action(s) carrying the PAR volume (the last MWh left after tagging, which sets the price); if that
-MWh is split, the technology with most of it wins. The file is updated incrementally (last 2 days recomputed each run);
-bump `SETTER_VERSION` in `export_bm.py` after changing the technology mapping to rebuild it from scratch.
-
-**Unit explorer.** The BM units tab (`site/units.html`; its script, `site/bm.js`, is shared with the Balancing tab) shows one BM unit for one settlement day: PN, MEL/MIL, the level after
-accepted bids and offers (rebuilt from BOALF, latest acceptance wins from its start time), submitted bid-offer prices, and the
-day's indicative volumes and cashflows. The page fetches this live from the Elexon API in the browser (the API allows
-cross-origin requests), so none of it is stored. `gbdash export` only writes the search list, `web/bm/units.json`. Link to a
-unit with `units.html?unit=T_SEAB-1&day=2026-12-17#unit-explorer`.
-
-**Batteries** have no fuel type in Elexon's reference data. `tech_of` picks them out by unit name ("battery", "BESS",
-"storage"), lead party, and unit codes of the form `T_xxxxB-n` / `E_xxxxB-n`. It is a best-effort heuristic, so some batteries
-may still show as Other.
-
-## Guide tab (`site/guide.html`)
-
-A static, hand-written guide to the GB power market. It loads no data. When adding a section, give its heading an `id` and add a
-matching link to the contents list at the top of the file; `guide.html#balancing-mechanism` style links go straight to a section.
-
-## Website (`site/`)
-
-A static page (`site/index.html` with ECharts) that reads `web/overview.json` from the bucket.
-`gbdash export` writes that file, and the `update-data` workflow runs it after every update. The file holds
-30 days of half-hourly data, already aggregated, so the page loads quickly.
-
-- **Data URL:** set in `site/config.js`. Add `?data=<url>` to the page address to point it elsewhere.
-- **Hosting:** GitHub Pages via `.github/workflows/pages.yml`. One-off setup: *Settings → Pages → Source: GitHub Actions*.
-- **Local preview:** run `gbdash update`, then `gbdash export`, then `python -m http.server 8000` from the repo root, and open
-  `http://localhost:8000/site/?data=/data/web/overview.json`.
-
-## Flexibility & capacity tab
-
-`site/flexibility.html` reads `web/flex/summary.json`, written by `gbdash export` (`src/gbdash/export_flex.py`).
-
-* **Ancillary-service auctions** (`as_auctions`): NESO's Enduring Auction Capability results -- Dynamic Containment,
-  Moderation and Regulation, Quick, Slow and Balancing Reserve -- cleared MW and clearing price per product and delivery
-  window. Read through the NESO Data Portal SQL API (`sources/neso_sql.py`); the current financial year and the yearly
-  archives are separate resources, found by name each run.
-* **Capacity Market** (`cm_auctions`, `cm_capacity`): auction clearing prices, target and awarded MW, storage de-rating
-  factors, and capacity obligations won by fuel, from NESO's Capacity Market Register. Both tables are small and re-read
-  whole on every update.
-* **Battery revenue comparison**: £ per MW per day for a 1 MW / 2 MWh battery doing one thing all day. The method for each
-  stream is in the docstring of `export_flex.py` and in the note under the chart.
-
-History: run the backfill workflow once with datasets `as_auctions` and a start of `2024-01-01`. The Capacity Market
-tables need no backfill.
+For information only; not trading or investment advice.
