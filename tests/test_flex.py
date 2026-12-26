@@ -135,7 +135,53 @@ def test_arbitrage_respects_order_capacity_and_cycles():
     assert optimise_day(p) == pytest.approx(2 * (0.88 * 400 - 20))
     assert optimise_day(flat) == 0                       # nothing worth doing
     da = pd.DataFrame({"startTime": pd.date_range("2026-12-18T00:00Z", periods=24, freq="h"), "price": flat})
-    assert arbitrage_revenue(da.iloc[:10]).isna().all()  # too few hours
+    assert arbitrage_revenue(da.iloc[:10]).empty         # too few hours
+
+
+def _replay(prices, plan):
+    """Follow a schedule hour by hour: check the battery could do it and return the £ it makes."""
+    soc = out = gbp = 0
+    for p, a in zip(prices, plan, strict=True):
+        if a == "C":
+            soc += 1; gbp -= p
+        elif a == "D":
+            soc -= 1; out += 1; gbp += 0.88 * p
+        assert 0 <= soc <= 2
+    assert soc == 0 and out <= 4
+    return gbp
+
+
+def test_schedule_is_feasible_and_earns_the_stated_revenue():
+    import random
+    from gbdash.export_flex import optimise_schedule
+    # GB day-ahead prices shaped like 3 Dec 2026: overnight charge, morning peak, midday top-up, evening peak
+    p = [50.0] * 24
+    p[2], p[3], p[7], p[8], p[10], p[11], p[16], p[17] = 10, 10, 200, 200, 20, 20, 300, 300
+    v, plan = optimise_schedule(p)
+    assert plan == "..CC...DD.CC....DD......" and v == pytest.approx(_replay(p, plan))
+    assert optimise_schedule([50.0] * 24) == (0, "." * 24)
+    # no cycling for its own sake when the price is zero all day
+    assert optimise_schedule([0.0] * 24) == (0, "." * 24)
+    rnd = random.Random(1)
+    for _ in range(50):
+        p = [rnd.uniform(-40, 250) for _ in range(24)]
+        v, plan = optimise_schedule(p)
+        assert v == pytest.approx(_replay(p, plan))
+
+
+def test_schedules_cover_clock_changes_and_missing_hours():
+    from gbdash.export_flex import arbitrage_schedules
+    t = pd.date_range("2026-03-28T00:00Z", "2026-03-30T22:00Z", freq="h")
+    da = pd.DataFrame({"startTime": t, "price": [float(i % 24) for i in range(len(t))]})
+    s = arbitrage_schedules(da)
+    assert [len(x) for x in s.schedule] == [24, 23, 24] and [len(x) for x in s.prices] == [24, 23, 24]
+    t = pd.date_range("2026-10-24T23:00Z", "2026-10-25T23:00Z", freq="h")
+    assert len(arbitrage_schedules(pd.DataFrame({"startTime": t, "price": 50.0})).schedule["2026-10-25"]) == 25
+    # a missing hour keeps its place in the day, so later hours are not shifted
+    da = pd.DataFrame({"startTime": pd.date_range("2026-12-18T00:00Z", periods=24, freq="h"), "price": 50.0})
+    da.loc[[3, 4], "price"], da.loc[[17, 18], "price"] = 10.0, 200.0
+    s = arbitrage_schedules(da.drop(index=10)).loc["2026-12-18"]
+    assert s.schedule == "...CC............DD....." and s.prices[10] is None and s.prices[17] == 200.0
 
 
 def test_bm_revenue_per_mw_of_battery_fleet():
@@ -188,6 +234,10 @@ def test_write_flex_end_to_end(tmp_path):
     store.upsert(REG["cm_capacity"], normalise(pd.DataFrame([
         {"startTime": "2026-10-01T00:00Z", "auction": "2026-27 (T-4) Four Year Ahead Capacity Auction", "fuel": f, "obligationMW": mw, "units": 1}
         for f, mw in [("Gas", 20000.0), ("Storage - Battery", 3000.0), ("Hydro", 500.0), ("Onshore Wind", 100.0)]]), REG["cm_capacity"]))
+    prices = [50.0] * 24
+    prices[3], prices[4], prices[17], prices[18] = 10.0, 20.0, 150.0, 130.0
+    store.upsert(REG["da_gb_n2ex"], normalise(pd.DataFrame({
+        "startTime": pd.date_range("2026-12-19T00:00Z", periods=24, freq="h"), "price": prices}), REG["da_gb_n2ex"]))
     out = write_flex(store, REG, now=datetime(2026, 12, 19, 12, tzinfo=UTC))
     with store.fs.open(f"{store.root}/web/flex/summary.json") as f:
         saved = json.loads(f.read())
@@ -195,11 +245,15 @@ def test_write_flex_end_to_end(tmp_path):
     assert saved["battery"]["streams"]["Dynamic Containment"] == [pytest.approx(4 * 18.12, abs=0.05)]
     assert saved["battery"]["kind"]["Capacity Market (add-on)"] == "addon"
     assert saved["battery"]["streams"]["Capacity Market (add-on)"] == [pytest.approx(63 * 1000 * 0.2231 / 365, abs=0.05)]
-    assert saved["battery"]["streams"]["Wholesale arbitrage"] == [None]
+    assert saved["battery"]["streams"]["Wholesale arbitrage"] == [pytest.approx(0.88 * 280 - 30, abs=0.05)]
     au = saved["cm"]["auctions"][0]
     assert au["mixMW"] == {"Gas": 20000, "Battery": 3000, "Renewables & waste": 600} and au["derate"]["2h"] == 0.2231
     assert saved["services"]["daily"]["DCH"]["price"] == [pytest.approx(sum(DC_PRICES["DCH"]) / 6, abs=0.01)]
     assert out["services"]["latestDeliveryDay"] == "2026-12-19"
+    with store.fs.open(f"{store.root}/web/flex/schedules.json") as f:
+        sched = json.loads(f.read())
+    assert sched["days"] == ["2026-12-19"] and sched["prices"] == [prices]
+    assert sched["schedule"] == ["...CC............DD....."] and sched["assumptions"]["maxCycles"] == 2
 
 
 def test_fy_range_and_sql_spacing(monkeypatch):

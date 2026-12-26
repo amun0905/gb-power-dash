@@ -1,10 +1,13 @@
-"""Web JSON for the Flexibility & capacity tab (web/flex/summary.json).
+"""Web JSON for the Flexibility & capacity tab (web/flex/summary.json and web/flex/schedules.json).
 
 Three parts:
   * battery   what 1 MW of a 2-hour battery could have earned per day from each revenue stream, on its own,
               at the market's own prices (price signals, an upper bound), plus the Capacity Market as an add-on
   * services  daily average clearing price and cleared MW per ancillary-service product (EAC auctions)
   * cm        Capacity Market auctions: clearing price, target vs awarded, capacity won by fuel type
+
+schedules.json holds the hour-by-hour plan behind the wholesale arbitrage figure: each day's hourly prices and one letter
+per hour (C charge, D discharge, . rest). It is a separate file so the rest of the page doesn't wait for it.
 
 Battery streams (£ per MW per day; each assumes the battery does only that one thing all day):
   (ancillary services are counted per EFA day, 23:00-23:00 UK time; the others per settlement day from midnight)
@@ -104,37 +107,59 @@ def service_revenue(auctions: pd.DataFrame) -> pd.DataFrame:
     return g[ok].gbp.unstack("service")
 
 
-def optimise_day(prices) -> float:
-    """Best day-ahead arbitrage for a 1 MW / DURATION_H MWh battery over one day's hourly prices (£/MWh), in £.
+def optimise_schedule(prices) -> tuple[float, str]:
+    """Best day-ahead arbitrage for a 1 MW / DURATION_H MWh battery over one day's hourly prices (£/MWh).
+    Returns (£ earned, schedule), the schedule having one letter per hour: C charge, D discharge, . rest.
 
     Each hour the battery either charges 1 MWh (pays the price), discharges 1 MWh from store (sells ROUND_TRIP MWh at
     the price) or does nothing, so it can never charge and discharge at once. It holds 0..DURATION_H MWh, starts and
     ends the day empty (so it must charge before it sells) and discharges at most MAX_CYCLES x DURATION_H MWh.
     Solved exactly by dynamic programming over (hour, energy stored, energy discharged so far): at most a few hundred
-    states, so it is quick and has no solver to install."""
+    states, so it is quick and has no solver to install. If two schedules earn the same, the one with less cycling wins."""
     cap, max_out = DURATION_H, MAX_CYCLES * DURATION_H
-    best = {(0, 0): 0.0}                              # (stored MWh, discharged MWh so far) -> best £ so far
+    best = {(0, 0): (0.0, "")}                        # (stored MWh, discharged MWh so far) -> (best £ so far, schedule)
     for p in prices:
-        nxt: dict[tuple[int, int], float] = {}
-        for (soc, out), v in best.items():
-            for d_soc, gain in ((0, 0.0), (1, -p), (-1, ROUND_TRIP * p)):
+        nxt: dict[tuple[int, int], tuple[float, str]] = {}
+        for (soc, out), (v, plan) in best.items():
+            for d_soc, gain, act in ((0, 0.0, "."), (1, -p, "C"), (-1, ROUND_TRIP * p, "D")):
                 s2, o2 = soc + d_soc, out + (1 if d_soc < 0 else 0)
-                if 0 <= s2 <= cap and o2 <= max_out and nxt.get((s2, o2), -math.inf) < v + gain:
-                    nxt[(s2, o2)] = v + gain
+                if 0 <= s2 <= cap and o2 <= max_out and ((s2, o2) not in nxt or nxt[(s2, o2)][0] < v + gain):
+                    nxt[(s2, o2)] = (v + gain, plan + act)
         best = nxt
-    return max([v for (soc, _), v in best.items() if soc == 0], default=0.0)
+    ends = sorted((out, v, plan) for (soc, out), (v, plan) in best.items() if soc == 0)
+    top = max(v for _, v, _ in ends)
+    return next((v, plan) for _, v, plan in ends if v >= top - 1e-9)
+
+
+def optimise_day(prices) -> float:
+    """£ earned by optimise_schedule."""
+    return optimise_schedule(prices)[0]
+
+
+def arbitrage_schedules(da: pd.DataFrame) -> pd.DataFrame:
+    """optimise_schedule for each UK day with at least 20 hourly prices, indexed by day: gbp, prices, schedule.
+    prices and schedule cover every hour of the day in time order (23 or 25 of them when the clocks change);
+    an hour with no price is None and the battery rests in it."""
+    cols = ["gbp", "prices", "schedule"]
+    if da.empty:
+        return pd.DataFrame(columns=cols)
+    d = da.dropna(subset=["price"]).sort_values("startTime").drop_duplicates("startTime", keep="last")
+    d = d.assign(day=_day(d.startTime))
+    rows = {}
+    for day, g in d.groupby("day"):
+        if len(g) < 20:
+            continue
+        gbp, plan = optimise_schedule(g.price.to_numpy())
+        t0 = pd.Timestamp(day, tz=TZ)
+        hours = pd.date_range(t0, t0 + pd.DateOffset(days=1), freq="h", inclusive="left").tz_convert("UTC")
+        price, act = dict(zip(g.startTime, g.price)), dict(zip(g.startTime, plan))
+        rows[day] = (gbp, [_num(price.get(h)) for h in hours], "".join(act.get(h, ".") for h in hours))
+    return pd.DataFrame.from_dict(rows, orient="index", columns=cols)
 
 
 def arbitrage_revenue(da: pd.DataFrame) -> pd.Series:
-    """£/MW/day from optimise_day on each UK day's hourly day-ahead prices, in time order. Hours with no price are
-    skipped; days with fewer than 20 hourly prices are left out."""
-    if da.empty:
-        return pd.Series(dtype=float)
-    d = da.dropna(subset=["price"]).sort_values("startTime").assign(day=lambda x: _day(x.startTime))
-
-    def one(p):
-        return float("nan") if len(p) < 20 else optimise_day(p.to_numpy())
-    return d.groupby("day").price.apply(one)
+    """£/MW/day for each UK day with at least 20 hourly prices (see arbitrage_schedules)."""
+    return arbitrage_schedules(da).gbp.astype(float)
 
 
 def reference_price(mid: pd.DataFrame, da: pd.DataFrame) -> pd.Series:
@@ -230,7 +255,8 @@ def cm_section(cm: pd.DataFrame, cap: pd.DataFrame) -> dict:
 
 # ---------------------------------------------------------------- write
 
-def build_flex(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
+def build_flex(store: Store, registry: dict[str, DatasetSpec], now=None) -> tuple[dict, dict]:
+    """(summary.json, schedules.json)"""
     now = pd.Timestamp(now or datetime.now(timezone.utc)).tz_convert("UTC")
     start = pd.Timestamp(START, tz=TZ).tz_convert("UTC")
     end = now + pd.Timedelta(days=2)
@@ -239,7 +265,8 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict
     cm, cap = read("cm_auctions", None, None), read("cm_capacity", None, None)
 
     svc = service_revenue(auctions)
-    arb = arbitrage_revenue(da)
+    sched = arbitrage_schedules(da)
+    arb = sched.gbp.astype(float)
     known = set(svc.index) | set(arb.index)
     if not known:
         days = []
@@ -271,12 +298,13 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict
     if not auctions.empty:
         latest_auction = _efa_day(pd.Series([auctions.startTime.max()])).iloc[0]
 
-    return {
+    assumptions = {"durationHours": DURATION_H, "roundTrip": ROUND_TRIP, "maxCycles": MAX_CYCLES}
+    summary = {
         "updated": now.isoformat(),
         "days": days,
         "battery": {
             "streams": streams, "order": STREAMS, "kind": KIND,
-            "assumptions": {"durationHours": DURATION_H, "roundTrip": ROUND_TRIP, "maxCycles": MAX_CYCLES},
+            "assumptions": assumptions,
         },
         "services": {
             "products": {p: {"service": s, "direction": d} for p, (s, d) in PRODUCTS.items() if p in svc_daily},
@@ -285,10 +313,14 @@ def build_flex(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict
         "cm": cm_section(cm, cap),
         "attribution": [a for a in {attribution("neso_sql"), attribution("neso")} if a],
     }
+    schedules = {"updated": now.isoformat(), "assumptions": assumptions, "days": list(sched.index),
+                 "prices": list(sched.prices), "schedule": list(sched.schedule)}
+    return summary, schedules
 
 
 def write_flex(store: Store, registry: dict[str, DatasetSpec], now=None) -> dict:
-    out = build_flex(store, registry, now=now)
+    out, schedules = build_flex(store, registry, now=now)
     store.write_json(f"{store.root}/web/flex/summary.json", out, compact=True)
+    store.write_json(f"{store.root}/web/flex/schedules.json", schedules, compact=True)
     log.info("flex: %d days, %d auctions", len(out["days"]), len(out["cm"]["auctions"]))
     return out

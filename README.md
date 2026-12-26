@@ -15,7 +15,7 @@ a battery.
 | [Strategies](https://amun0905.github.io/gb-power-dash/strategies.html) | backtest of simple day-ahead, intraday and imbalance positions, by EFA block, Peak and Baseload |
 | [Balancing](https://amun0905.github.io/gb-power-dash/balancing.html) | imbalance price stack, price setters, de-rated margin, accepted volumes, cost of balancing, battery earnings |
 | [BM units](https://amun0905.github.io/gb-power-dash/units.html) | most active units and lead parties, and an explorer for one unit on one day |
-| [Flexibility](https://amun0905.github.io/gb-power-dash/flexibility.html) | what a battery could earn, ancillary-service auctions, Capacity Market auctions |
+| [Flexibility](https://amun0905.github.io/gb-power-dash/flexibility.html) | what a battery could earn, its best day-ahead schedule for each day, ancillary-service auctions, Capacity Market auctions |
 | [Guide](https://amun0905.github.io/gb-power-dash/guide.html) | an informal guide to how the GB power market works |
 
 ## How it works
@@ -74,7 +74,8 @@ bid-ask spread or slippage. Treat the results as a description of past spreads, 
 
 **What could a battery earn?** £ per MW per day for a 1 MW / 2 MWh battery doing one thing all day, before costs. The streams
 are alternatives, not a total, except the Capacity Market, which is paid on top. They are upper bounds: wholesale arbitrage
-assumes perfect foresight of day-ahead prices, 88% round-trip efficiency and at most two cycles a day. The Balancing tab
+assumes perfect foresight of day-ahead prices, 88% round-trip efficiency and at most two cycles a day. The hour-by-hour
+schedule behind it is shown for each day, and saved in `web/flex/schedules.json`. The Balancing tab
 shows what batteries earned in the Balancing Mechanism.
 
 **Batteries.** Elexon's reference data has no battery fuel type, so batteries are identified from unit names, lead parties

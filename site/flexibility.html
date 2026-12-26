@@ -19,7 +19,7 @@
   .split { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
   .split h3, .card h3 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
   @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
-  #ancillary-services, #capacity-market { scroll-margin-top: 76px; }
+  #battery-schedule, #ancillary-services, #capacity-market { scroll-margin-top: 76px; }
   .chart.tall { height: 380px; } .chart.short { height: 220px; }
   .card.show-table h3, .card.show-table .legend, .card.show-table details.method { display: none; }
   .legend .grp { color: var(--text-muted); font-size: 11.5px; margin-left: 6px; }
@@ -29,6 +29,17 @@
   details.method { font-size: 12px; color: var(--text-secondary); margin: 2px 0 4px; }
   details.method summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
   details.method p { margin: 6px 0; color: var(--text-muted); font-size: 11.5px; }
+  .daynav { display: inline-flex; gap: 4px; align-items: center; }
+  .daynav button, .daynav input { font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; height: 28px; }
+  .daynav button { cursor: pointer; } .daynav button:disabled { opacity: .4; cursor: default; }
+  .sums { width: 100%; border-collapse: collapse; font-size: 13px; margin: 14px 0 10px; }
+  .sums th { font-weight: 500; font-size: 11.5px; color: var(--text-muted); text-align: right; padding: 4px 0; border-bottom: 1px solid var(--border); }
+  .sums td { text-align: right; padding: 7px 0; border-bottom: 1px solid var(--grid); }
+  .sums th:first-child, .sums td:first-child { text-align: left; }
+  .sums tr.total td { font-weight: 650; border-bottom: 0; font-size: 15px; }
+  .card.show-table .sums, .card.show-table .sched-text { display: none; }
+  .sched-text { font-size: 12.5px; color: var(--text-secondary); margin: 0; }
   .kpi .value.text { font-size: 17px; line-height: 1.25; padding: 4px 0 2px; }
 </style>
 </head>
@@ -71,10 +82,33 @@
           Dynamic Regulation prices are often negative: providers pay to hold it and earn from the energy instead. Ancillary services run on EFA days (23:00–23:00 UK time).</p>
         <p><b>Wholesale arbitrage</b>: the best hour-by-hour schedule on the GB day-ahead price, with perfect foresight. Each hour the battery charges 1 MWh, discharges
           1 MWh or rests (never both); it holds at most 2 MWh, starts and ends the day empty (so it must buy before it sells), makes at most two full cycles, and loses 12% on
-          the way out (88% round trip).</p>
+          the way out (88% round trip). The <a href="#battery-schedule">schedule for each day</a> is below.</p>
         <p><b>Capacity Market</b>: the T-4 clearing price for that delivery year × the 2-hour storage de-rating factor, spread evenly over the year.</p>
         <p>What batteries actually earned in the Balancing Mechanism is on the <a href="balancing.html">Balancing</a><a href="units.html">BM units</a> tab.</p>
       </details>
+    </article>
+
+    <article class="card span-12" data-card="sched" id="battery-schedule">
+      <div class="card-head"><h2>When would the battery trade?</h2><span class="unit">best day-ahead schedule, 1 MW / 2 MWh battery</span>
+        <div class="controls">
+          <div class="daynav" role="group" aria-label="Day">
+            <button id="day-prev" aria-label="Previous day">‹</button><input type="date" id="day-pick" aria-label="Choose a day"><button id="day-next" aria-label="Next day">›</button><button id="day-latest">Latest</button>
+          </div>
+          <span class="tools"><button data-toggle-table>Table</button></span>
+        </div>
+      </div>
+      <div class="legend" id="sched-legend"></div>
+      <div class="split">
+        <div><h3 id="sched-title">Hourly day-ahead price (£/MWh)</h3><div class="chart" id="c-sched"></div></div>
+        <div><h3>What it makes that day</h3><div id="sched-sums"></div><p class="sched-text" id="sched-text"></p></div>
+      </div>
+      <h3 id="cyc-title">How often is a second cycle worth it? Share of days in each month</h3>
+      <div class="legend" id="cyc-legend"></div>
+      <div class="chart short" id="c-cyc"></div>
+      <div class="table-wrap"></div>
+      <p class="note">The schedule behind the wholesale arbitrage figure above. It is chosen with all of the day's prices known in advance, so it is the most this battery
+        could have made from day-ahead trading alone, not a forecast or a real battery's trades. One cycle is 2 MWh charged and discharged; of that, 1.76 MWh is sold after the
+        12% loss. Battery wear is not counted, and it would make some second cycles not worth doing. Prices: N2EX day-ahead auction, UK time.</p>
     </article>
 
     <article class="card span-12" data-card="svc" id="ancillary-services">
@@ -124,6 +158,7 @@
   const SERVICES = [["Dynamic Containment", "DC", ["DCH", "DCL"]], ["Dynamic Moderation", "DM", ["DMH", "DML"]], ["Dynamic Regulation", "DR", ["DRH", "DRL"]],
                     ["Quick Reserve", "QR", ["PQR", "NQR"]], ["Slow Reserve", "SR", ["PSR", "NSR"]], ["Balancing Reserve", "BR", ["PBR", "NBR"]]];
 
+  let S = null, DAY = params.get("day"), followLatest = !DAY;
   let D = null, SMOOTH = 7, RRANGE = "365", SVC = "Dynamic Containment", SRANGE = "90";
   const hidden = new Set();
   const charts = {};
@@ -169,7 +204,7 @@
       ["Best price signal, last 30 days", best ? best[0] : "–", "", best ? `${gbp(best[1])} per MW per day, upper bound` : "", true],
       ["Dynamic Containment", gbp(avg30("Dynamic Containment")), "/MW/day", "Average of the last 30 days"],
       ["Quick Reserve", gbp(avg30("Quick Reserve")), "/MW/day", "Average of the last 30 days"],
-      ["Wholesale arbitrage", gbp(avg30("Wholesale arbitrage")), "/MW/day", "One day-ahead cycle a day"],
+      ["Wholesale arbitrage", gbp(avg30("Wholesale arbitrage")), "/MW/day", "Up to two day-ahead cycles a day"],
       ["Capacity Market (add-on)", gbp(avg30(CM)), "/MW/day", "2-hour battery, T-4 agreement"],
       ["Latest T-4 clearing price", t4 ? gbp(t4.price, 2) : "–", "/kW/yr", t4 ? `Delivery year ${t4.deliveryYear}` : ""],
     ];
@@ -214,6 +249,75 @@
           formatter: (p) => (kind(p.name) === "addon" ? "+" : "") + gbp(p.value) } }] }, true);
 
     setTable("rev", ["Day", ...order], x.map((d, k) => [fmtDay(d), ...series.map((s) => gbp(s.data[k], 1))]).reverse());
+  }
+
+  // ---------- day-ahead schedule ----------
+  // S.schedule has one letter per hour of the UK day: C charge, D discharge, . rest
+  const ACTS = { C: ["Charge (buy)", "--accent"], D: ["Discharge (sell)", "--price-sys"], ".": ["Rest", "--no-setter"] };
+  const hh = (h) => String(h).padStart(2, "0") + ":00";
+  // clock changes: 01:00 is skipped in March (23 hours) and happens twice in October (25 hours)
+  const hourLabels = (n) => n === 23 ? [0, ...Array.from({ length: 22 }, (_, i) => i + 2)].map(hh)
+    : n === 25 ? [0, 1, 1, ...Array.from({ length: 22 }, (_, i) => i + 2)].map((h, i) => hh(h) + (i === 1 ? " (1st)" : i === 2 ? " (2nd)" : "")) : Array.from({ length: n }, (_, i) => hh(i));
+  function dayResult(i) {
+    const p = S.prices[i], a = S.schedule[i], eff = S.assumptions.roundTrip, r = { inMWh: 0, outMWh: 0, cost: 0, sales: 0 };
+    for (let h = 0; h < a.length; h++) {
+      if (a[h] === "C") { r.inMWh += 1; r.cost += p[h]; } else if (a[h] === "D") { r.outMWh += 1; r.sales += eff * p[h]; }
+    }
+    return { ...r, soldMWh: eff * r.outMWh, margin: r.sales - r.cost, cycles: r.outMWh / S.assumptions.durationHours };
+  }
+  const plural = (c) => `${num(c, c % 1 ? 1 : 0)} cycle${c === 1 ? "" : "s"}`;
+  function drawSched() {
+    const i = S.days.indexOf(DAY), p = S.prices[i], a = S.schedule[i], r = dayResult(i), hrs = hourLabels(a.length);
+    const pick = document.getElementById("day-pick");
+    pick.min = S.days[0]; pick.max = S.days[S.days.length - 1]; pick.value = DAY;
+    document.getElementById("day-prev").disabled = i === 0;
+    document.getElementById("day-next").disabled = document.getElementById("day-latest").disabled = i === S.days.length - 1;
+    document.getElementById("sched-title").textContent = `Hourly day-ahead price, ${fmtDay(DAY)} (£/MWh)`;
+    document.getElementById("sched-legend").innerHTML = Object.values(ACTS).map(([l, c]) => `<span><span class="sw" style="background:${css(c)}"></span>${l}</span>`).join("");
+    let soc = 0; const stored = [...a].map((x) => (soc += x === "C" ? 1 : x === "D" ? -1 : 0));
+    charts.sched.setOption({ ...base(), grid: { left: 52, right: 12, top: 22, bottom: 28 },
+      xAxis: { ...axisCat(hrs), boundaryGap: true, axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true } },
+      yAxis: { ...axisVal((v) => gbp(v)), scale: false },
+      tooltip: { ...tipBox(), trigger: "axis", axisPointer: { type: "shadow" }, formatter: (ps) => { const k = ps[0].dataIndex;
+        return `<b>${hrs[k]}, for one hour</b><br>${p[k] == null ? "No price" : `Price: <b>${gbp(p[k], 2)}/MWh</b>`}<br>${ACTS[a[k]][0]}<br>Stored at the end of the hour: ${stored[k]} MWh`; } },
+      series: [{ type: "bar", barCategoryGap: "12%", data: p.map((v, k) => ({ value: v, itemStyle: { color: css(ACTS[a[k]][1]), borderRadius: v < 0 ? [0, 0, 4, 4] : [4, 4, 0, 0] },
+        label: { show: a[k] !== ".", position: v < 0 ? "bottom" : "top", formatter: a[k] === "C" ? "Buy" : "Sell", color: css("--text-secondary"), fontSize: 11 } })) }] }, true);
+
+    const avg = (t, m) => m ? gbp(t / m, 2) : "–";
+    document.getElementById("sched-sums").innerHTML = `<table class="sums"><thead><tr><th></th><th>MWh</th><th>Average £/MWh</th><th>£</th></tr></thead><tbody>
+      <tr><td>Electricity sold</td><td>${num(r.soldMWh, 2)}</td><td>${avg(r.sales, r.soldMWh)}</td><td>${gbp(r.sales, 2)}</td></tr>
+      <tr><td>Electricity bought</td><td>${num(r.inMWh, 2)}</td><td>${avg(r.cost, r.inMWh)}</td><td>${gbp(-r.cost, 2)}</td></tr>
+      <tr class="total"><td>Margin for the day</td><td></td><td></td><td>${gbp(r.margin, 2)}</td></tr></tbody></table>`;
+    document.getElementById("sched-text").textContent = r.cycles ? `${plural(r.cycles)[0].toUpperCase()}${plural(r.cycles).slice(1)}. After paying for the electricity, before building and running costs.`
+      : "No trade: no price gap that day was wide enough to cover the 12% loss.";
+    drawCycles();
+  }
+  function drawCycles() {
+    const M = new Map();
+    S.days.forEach((d, i) => { const m = d.slice(0, 7), out = (S.schedule[i].match(/D/g) || []).length;
+      if (!M.has(m)) M.set(m, { n: 0, out: 0, k: [0, 0, 0], gbp: 0 });
+      const x = M.get(m); x.n++; x.out += out; x.gbp += dayResult(i).margin; x.k[out === 0 ? 0 : out <= S.assumptions.durationHours ? 1 : 2]++; });
+    const months = [...M.keys()], lab = (m) => new Intl.DateTimeFormat("en-GB", { month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(m + "-15T12:00Z"));
+    const G = [["More than one cycle", 2, css("--accent"), 1], ["Up to one cycle", 1, css("--accent"), 0.4], ["No trade", 0, css("--no-setter"), 1]];
+    document.getElementById("cyc-legend").innerHTML = G.map(([l, , c, o]) => `<span><span class="sw" style="background:${c};opacity:${o}"></span>${l}</span>`).join("");
+    charts.cyc.setOption({ ...base(), grid: { left: 52, right: 12, top: 10, bottom: 28 },
+      xAxis: { ...axisCat(months.map(lab)), boundaryGap: true, axisLabel: { color: css("--text-muted"), fontSize: 11, hideOverlap: true } },
+      yAxis: { ...axisVal((v) => v + "%"), scale: false, max: 100, interval: 25 },
+      tooltip: { ...tipBox(), trigger: "axis", axisPointer: { type: "shadow" }, formatter: (ps) => { const x = M.get(months[ps[0].dataIndex]);
+        return `<b>${ps[0].name}</b> (${x.n} day${x.n === 1 ? "" : "s"})<br>` + G.map(([l, k]) => `${l}: <b>${x.k[k]}</b> day${x.k[k] === 1 ? "" : "s"}`).join("<br>") +
+          `<br>Average: ${num(x.out / S.assumptions.durationHours / x.n, 2)} cycles, ${gbp(x.gbp / x.n)} a day`; } },
+      series: G.map(([l, k, c, o]) => ({ name: l, type: "bar", stack: "c", barCategoryGap: "20%", data: months.map((m) => 100 * M.get(m).k[k] / M.get(m).n),
+        itemStyle: { color: c, opacity: o, borderColor: css("--surface-1"), borderWidth: 1 } })) }, true);
+    setTable("sched", ["Day", "Charge hours", "Discharge hours", "Cycles", "Bought £", "Sold £", "Margin £"], S.days.map((d, i) => { const r = dayResult(i), hrs = hourLabels(S.schedule[i].length);
+      const at = (c) => [...S.schedule[i]].map((x, k) => x === c ? hrs[k] : null).filter(Boolean).join(", ") || "–";
+      return [fmtDay(d), at("C"), at("D"), num(r.cycles, 1), gbp(r.cost, 2), gbp(r.sales, 2), gbp(r.margin, 2)]; }).reverse());
+  }
+  function setDay(d) {
+    if (!S || !S.days.length || !d) return;
+    // a day without a schedule (missing prices) goes to the nearest earlier one
+    DAY = S.days.filter((x) => x <= d).pop() || S.days[0];
+    followLatest = DAY === S.days[S.days.length - 1];
+    drawSched();
   }
 
   // ---------- ancillary services ----------
@@ -320,7 +424,18 @@
     drawRev();
   });
 
-  function drawAll() { if (!D) return; drawKpis(); drawRev(); drawSvc(); drawCm(); }
+  document.getElementById("day-pick").addEventListener("change", (e) => setDay(e.target.value));
+  document.getElementById("day-prev").addEventListener("click", () => setDay(S && S.days[S.days.indexOf(DAY) - 1]));
+  document.getElementById("day-next").addEventListener("click", () => setDay(S && S.days[S.days.indexOf(DAY) + 1]));
+  document.getElementById("day-latest").addEventListener("click", () => setDay(S && S.days[S.days.length - 1]));
+
+  function drawAll() { if (!D) return; drawKpis(); drawRev(); drawSvc(); drawCm(); if (S && DAY) drawSched(); }
+  async function loadSched() {
+    try {
+      S = await getJson(params.get("schedules") || URL_.replace(/summary\.json/, "schedules.json"));
+      setDay(followLatest ? S.days[S.days.length - 1] : DAY);
+    } catch (e) { if (!S) document.getElementById("sched-text").textContent = `Could not load the schedules (${e.message}).`; }
+  }
   function showError(e) {
     const banner = document.getElementById("banner");
     banner.textContent = `Could not load flexibility data (${e.message}). It appears after the first update run that includes the flexibility export.`;
@@ -334,6 +449,7 @@
       document.getElementById("meta").textContent = `Updated ${new Date(D.updated).toLocaleString("en-GB", { timeZone: TZ, dateStyle: "medium", timeStyle: "short" })} (UK time)`;
       document.getElementById("footer").innerHTML = `${D.attribution.join(" · ")}. Battery figures are indicative, before costs, degradation and fees.`;
     } catch (e) { showError(e); }
+    loadSched();
     if (!landed) { landed = true; goToLinkedCard(); }
   }
   // Filling in the data moves the cards down, so return to the linked one (#capacity-market etc.) after the first load.
@@ -347,6 +463,8 @@
 
   charts.rev = echarts.init(document.getElementById("c-rev"));
   charts.revAvg = echarts.init(document.getElementById("c-rev-avg"));
+  charts.sched = echarts.init(document.getElementById("c-sched"));
+  charts.cyc = echarts.init(document.getElementById("c-cyc"));
   charts.svcPrice = echarts.init(document.getElementById("c-svc-price"));
   charts.svcVol = echarts.init(document.getElementById("c-svc-vol"));
   charts.cmPrice = echarts.init(document.getElementById("c-cm-price"));
